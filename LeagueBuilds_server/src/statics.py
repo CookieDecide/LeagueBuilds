@@ -9,7 +9,7 @@ from models.statics_db import (
     RUNES,
 )
 import api_key
-import logging, os
+import logging, os, threading, time
 
 if not os.path.exists("../../../log"):
     os.mkdir("../../../log")
@@ -34,7 +34,7 @@ f_handler.setFormatter(f_format)
 logger.addHandler(c_handler)
 logger.addHandler(f_handler)
 
-lol_watcher = LolWatcher(api_key.api_key)
+lol_watcher = LolWatcher(api_key.api_key, timeout=30)
 
 
 def update_summoner():
@@ -294,9 +294,34 @@ def update_champions():
 
     logger.info("Static Champion")
 
-def get_patch():
-    my_region = "euw1"
-    versions = lol_watcher.data_dragon.versions_for_region(my_region)
-    champions_version = versions["v"]
-    
-    return champions_version.split(".")[0] + "." + champions_version.split(".")[1]
+_patch = None
+_patch_time = 0
+_patch_lock = threading.Lock()
+
+
+def get_patch(max_age=600):
+    """Current patch, for example "16.24". Asks Riot at most every max_age seconds.
+
+    If Riot does not answer, the last known patch is used.
+    """
+    global _patch, _patch_time
+    with _patch_lock:
+        if _patch and time.monotonic() - _patch_time < max_age:
+            return _patch
+
+        retries = 5
+        for i in range(retries):
+            try:
+                version = lol_watcher.data_dragon.versions_for_region("euw1")["v"]
+                _patch = ".".join(version.split(".")[:2])
+                break
+            except Exception as e:
+                logger.warning(f"Failed to fetch patch: {e}")
+                if _patch:
+                    break
+                if i == retries - 1:
+                    raise
+                time.sleep(5)
+
+        _patch_time = time.monotonic()
+        return _patch
