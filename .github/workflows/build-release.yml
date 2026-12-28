@@ -10,7 +10,7 @@ on:
         description: 'Optional custom markdown for the Release Details section. Current Release and Major Changes are filled automatically.'
         required: false
       publish_release:
-        description: 'If false, run build only and skip GitHub release publishing'
+        description: 'If false, run build only and do not create a draft release'
         required: true
         type: boolean
         default: true
@@ -215,19 +215,31 @@ jobs:
             printf '## Release Details\n\n%s\n' "$release_details"
           } > "$body_file"
 
-          if gh release view "$release_tag" > /dev/null 2>&1; then
-            if [[ -n "$details" ]]; then
-              gh release edit "$release_tag" \
-                --title "$release_name" \
-                --notes-file "$body_file"
-            else
-              gh release edit "$release_tag" \
-                --title "$release_name" \
-                --notes-file "$body_file"
-            fi
+          # The build is not signed, so it never goes public by itself: it is saved as a
+          # draft, and a published release with its signed file is left alone.
+          is_draft=$(gh release view "$release_tag" --json isDraft --jq '.isDraft' 2> /dev/null || echo "none")
+
+          if [[ "$is_draft" == "false" ]]; then
+            echo "::error::$release_tag is already published. Use a new version, so the signed file is not replaced."
+            exit 1
+          elif [[ "$is_draft" == "true" ]]; then
+            gh release edit "$release_tag" \
+              --title "$release_name" \
+              --notes-file "$body_file" \
+              --target "$GITHUB_SHA"
             gh release upload "$release_tag" "$asset" --clobber
           else
             gh release create "$release_tag" "$asset" \
+              --draft \
               --title "$release_name" \
-              --notes-file "$body_file"
+              --notes-file "$body_file" \
+              --target "$GITHUB_SHA"
           fi
+
+          {
+            echo "## $release_name is saved as a draft"
+            echo
+            echo "1. Download LeaguBuilds.exe from the draft and sign it with a timestamp."
+            echo "2. Replace the file in the draft with the signed one."
+            echo "3. Publish the release."
+          } >> "$GITHUB_STEP_SUMMARY"
