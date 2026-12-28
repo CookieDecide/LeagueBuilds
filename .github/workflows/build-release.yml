@@ -193,7 +193,7 @@ jobs:
           {
             printf '# LeagueBuilds Release Notes\n\n'
             printf '## Code signing policy\n\n'
-            printf 'Free code signing provided by SignPath.io, certificate by SignPath Foundation.\n\n'
+            printf 'The Windows client is signed with a code signing certificate issued by Certum.\n\n'
             printf 'Privacy policy: [PRIVACY.md](https://github.com/CookieDecide/LeagueBuilds/blob/main/PRIVACY.md)\n\n'
             printf 'Project roles:\n'
             printf -- '- Committers and reviewers: CookieDecide\n'

@@ -2,7 +2,7 @@
 
 ## Code signing policy
 
-Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+The Windows client is signed with a code signing certificate issued by Certum.
 
 Privacy policy: [PRIVACY.md](https://github.com/CookieDecide/LeagueBuilds/blob/main/PRIVACY.md)
 

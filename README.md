@@ -124,7 +124,7 @@ For Ubuntu auto-update/deploy scripts, see:
 
 ## Code signing policy
 
-Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+The Windows client is signed with a code signing certificate issued by Certum.
 
 Project roles:
 - Committers and reviewers: CookieDecide
@@ -141,7 +141,7 @@ Privacy policy:
 
 Release page snippet:
 
-Free code signing provided by SignPath.io, certificate by SignPath Foundation.
+The Windows client is signed with a code signing certificate issued by Certum.
 Privacy policy: [PRIVACY.md](PRIVACY.md)
 Project roles:
 - Committers and reviewers: CookieDecide
