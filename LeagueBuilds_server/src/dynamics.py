@@ -80,10 +80,8 @@ def update_summoner():
             else:
                 logger.debug(err)
                 logger.error(err)
-                raise
         except Exception as e:
             logger.error(e)
-            raise
 
     if not success:
         logger.error("Failed to fetch summoner data")
@@ -100,9 +98,10 @@ def update_summoner():
         logger.debug(f"Summoner data: {item}")
         if not SUMMONER.get_or_none(SUMMONER.puuid == item["puuid"]):
             retries = 5
+            tries = 0
             success = False
 
-            for i in range(retries):
+            for tries in range(retries):
                 try:
                     summ = riot_watcher.account.by_puuid("EUROPE", item["puuid"])
                     success = True
@@ -123,11 +122,9 @@ def update_summoner():
                     else:
                         logger.debug(err)
                         logger.error(err)
-                        raise
                     continue
                 except Exception as e:
                     logger.error(e)
-                    raise
 
             if not success:
                 logger.error(f"Failed to fetch summoner {item['puuid']}")
@@ -196,7 +193,6 @@ def update_matches():
                 continue
             except Exception as e:
                 logger.error(e)
-                raise
 
         if not success:
             logger.error(f"Failed to fetch matches for summoner {summoner.summonerName}")
