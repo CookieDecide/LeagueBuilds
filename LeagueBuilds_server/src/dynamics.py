@@ -1,10 +1,10 @@
 from riotwatcher import LolWatcher, ApiError, RiotWatcher
-from models.dynamics_db import SUMMONER, MATCHES, BUILDS, ARAM
-import time, timeline, threading, queue
+from models.dynamics_db import DYNAMICS_DB, SUMMONER, MATCHES, BUILDS, ARAM, TIMELINES, SKIPPED
+import json, shutil, time, timeline, threading, queue
 import api_key
 from peewee import chunked
 import logging, os
-from statics import get_patch
+from statics import get_patch, patch_number, previous_patch
 
 if not os.path.exists("../../../log"):
     os.mkdir("../../../log")
@@ -30,6 +30,10 @@ logger.addHandler(c_handler)
 logger.addHandler(f_handler)
 
 
+# Matches are used for this long (seconds)
+MAX_MATCH_AGE = 1250000
+
+
 def wait_for_rate_limit(err):
     try:
         seconds = int(err.response.headers.get("Retry-After", 60))
@@ -49,18 +53,58 @@ def api_key_works():
         return False
 
 
+def create_indexes():
+    """Not done by the models: the first time takes minutes, and the API must not wait for it."""
+    for table in ("builds", "aram"):
+        DYNAMICS_DB.execute_sql(
+            f"CREATE INDEX IF NOT EXISTS {table}_patch_time ON {table} (patch, gameEndTimestamp)"
+        ).fetchall()
+
+
 def clean_builds():
     logger.info("Clean Builds")
-    logger.info("Patch: " + get_patch())
-    BUILDS.delete().where(
-        (BUILDS.gameEndTimestamp < time.time() * 1000 - 1250000000)
-        | (BUILDS.patch != get_patch()),
-    ).execute()
-    ARAM.delete().where(
-        (ARAM.gameEndTimestamp < time.time() * 1000 - 1250000000)
-        | (ARAM.patch != get_patch()),
-    ).execute()
+    patch = get_patch()
+    logger.info("Patch: " + patch)
+    oldest = int((time.time() - MAX_MATCH_AGE) * 1000)
+
+    for table in (BUILDS, ARAM):
+        patches = [row.patch for row in table.select(table.patch).distinct()]
+        # The previous patch fills up builds that have too few games on the current one
+        keep = (patch, previous_patch(patches, patch))
+        for p in patches:
+            outdated = table.patch == p
+            if p in keep:
+                outdated &= table.gameEndTimestamp < oldest
+            table.delete().where(outdated).execute()
+
+    TIMELINES.delete().where(TIMELINES.gameEndTimestamp < oldest).execute()
+    # Riot does not list matches anymore that are older than this
+    SKIPPED.delete().where(SKIPPED.time < time.time() - MAX_MATCH_AGE - 86400).execute()
     logger.info("Builds cleaned")
+
+
+def compact_db():
+    """Give unused space in the database file back, if it is worth it."""
+    def pragma(name):
+        return DYNAMICS_DB.execute_sql(f"select * from pragma_{name}").fetchone()[0]
+
+    try:
+        page_size = pragma("page_size")
+        total = pragma("page_count") * page_size
+        unused = pragma("freelist_count") * page_size
+        if unused < 1e9 or unused < total * 0.4:
+            return
+        # The remaining data is written to a temporary file and to the WAL file
+        if shutil.disk_usage("../DB").free < (total - unused) * 3:
+            logger.warning("Not enough free disk space to compact the database")
+            return
+
+        start = time.time()
+        logger.info(f"Compact database: {unused / 1e9:.1f} of {total / 1e9:.1f} GB are unused")
+        DYNAMICS_DB.execute_sql("VACUUM").fetchall()
+        logger.info(f"Database compacted in: {time.time() - start}")
+    except Exception as e:
+        logger.error(f"Failed to compact the database: {e}")
 
 
 def update_summoner():
@@ -174,7 +218,7 @@ def update_matches():
             try:
                 matches = lol_watcher.match.matchlist_by_puuid(
                     region=my_region, puuid=summoner.puuid, count=10, start=0
-                , start_time=int(time.time() - 1250000))
+                , start_time=int(time.time() - MAX_MATCH_AGE))
                 success = True
                 break
             except ApiError as err:
@@ -202,7 +246,11 @@ def update_matches():
 
         for match in matches:
             # A finished match is in only one of the two tables
-            if not BUILDS.get_or_none(BUILDS.matchId == match) and not ARAM.get_or_none(ARAM.matchId == match):
+            if (
+                not BUILDS.get_or_none(BUILDS.matchId == match)
+                and not ARAM.get_or_none(ARAM.matchId == match)
+                and not SKIPPED.get_or_none(SKIPPED.matchId == match)
+            ):
                 matches_list.append(
                     {
                         "matchId": match,
@@ -221,6 +269,19 @@ def update_matches():
 
     for batch in chunked(matches_list, 100):
         MATCHES.insert_many(batch).on_conflict_replace().execute()
+
+
+class Round:
+    """What the workers found out about the matches of one update_builds() round"""
+
+    def __init__(self):
+        self.builds = []
+        self.aram = []
+        self.timelines = []
+        self.stored = []  # finished, in builds or aram
+        self.skip = []  # never needed, not downloaded again
+        self.drop = []  # not usable now, can be found again later
+        self.forbidden = []  # 403, see api_key_works()
 
 
 def update_builds():
@@ -244,16 +305,11 @@ def update_builds():
             repeat = True
             break
 
-    matches_delete = []
-    matches_forbidden = []
-    builds_create = []
-    aram_create = []
+    result = Round()
 
     workers = []
     for i in range(num_threads):
-        worker = threading.Thread(
-            target=build_worker, args=[q, matches_delete, matches_forbidden, builds_create, aram_create]
-        )
+        worker = threading.Thread(target=build_worker, args=[q, result])
         worker.daemon = True
         worker.start()
         workers.append(worker)
@@ -272,29 +328,39 @@ def update_builds():
     if not q.empty():
         logger.error(f"Workers ended with {q.qsize()} matches left")
 
-    if matches_forbidden:
+    if result.forbidden:
         if api_key_works():
             # Only these matches are blocked, trying again would not help
-            matches_delete.extend(matches_forbidden)
+            result.skip.extend(result.forbidden)
         else:
-            logger.error(f"API key was not confirmed, keeping {len(matches_forbidden)} matches")
+            logger.error(f"API key was not confirmed, keeping {len(result.forbidden)} matches")
             # Another round right now would fail the same way
             repeat = False
 
-    MATCHES.delete().where(MATCHES.matchId << matches_delete).execute()
-
-    logger.info("Matches deleted")
-
-    for batch in chunked(builds_create, 100):
+    for batch in chunked(result.builds, 100):
         BUILDS.insert_many(batch).on_conflict_replace().execute()
 
-    for batch in chunked(aram_create, 100):
+    for batch in chunked(result.aram, 100):
         ARAM.insert_many(batch).on_conflict_replace().execute()
+
+    for batch in chunked(result.timelines, 100):
+        TIMELINES.insert_many(batch).on_conflict_replace().execute()
+
+    skipped = [{"matchId": match, "time": int(time.time())} for match in result.skip]
+    for batch in chunked(skipped, 100):
+        SKIPPED.insert_many(batch).on_conflict_replace().execute()
+
+    # Last, so that no match is lost if the server is stopped in between
+    MATCHES.delete().where(
+        MATCHES.matchId << (result.stored + result.skip + result.drop)
+    ).execute()
+
+    logger.info("Matches deleted")
 
     return repeat
 
 
-def build_worker(q, matches_delete, matches_forbidden, builds_create, aram_create):
+def build_worker(q, result):
     lol_watcher = LolWatcher(api_key.api_key, timeout=30)
     while True:
         try:
@@ -303,21 +369,17 @@ def build_worker(q, matches_delete, matches_forbidden, builds_create, aram_creat
             return
 
         try:
-            process_match(
-                lol_watcher, match_id, matches_delete, matches_forbidden, builds_create, aram_create
-            )
+            process_match(lol_watcher, match_id, result)
         except (KeyError, IndexError, TypeError):
             # Match data is incomplete, trying again would not help
             logger.exception(f"Unusable data in match {match_id}")
-            matches_delete.append(match_id)
+            result.skip.append(match_id)
         except Exception:
             # The match stays in the database and is tried again later
             logger.exception(f"Unexpected error processing match {match_id}")
 
 
-def process_match(
-    lol_watcher, match_id, matches_delete, matches_forbidden, builds_create, aram_create
-):
+def process_match(lol_watcher, match_id, result):
     my_region = "europe"
     retries = 5
     success = False
@@ -333,11 +395,11 @@ def process_match(
                 continue
             elif err.response.status_code == 404:
                 logger.error("Summoner with that ridiculous name not found.")
-                matches_delete.append(match_id)
+                result.drop.append(match_id)
                 break
             elif err.response.status_code == 403:
                 logger.error("Forbidden.")
-                matches_forbidden.append(match_id)
+                result.forbidden.append(match_id)
                 break
             else:
                 logger.debug(err)
@@ -350,18 +412,29 @@ def process_match(
         logger.debug(f"Failed to fetch match {match_id}")
         return
 
-    if match["info"]["gameEndTimestamp"] < time.time() * 1000 - 1250000000:
-        matches_delete.append(match_id)
+    if match["info"]["gameEndTimestamp"] < (time.time() - MAX_MATCH_AGE) * 1000:
+        result.skip.append(match_id)
         logger.info(f"Old Match: {match['info']['gameEndTimestamp']}/{match_id}")
         return
 
     if match["info"]["gameType"] not in ["MATCHED_GAME"]:
-        matches_delete.append(match_id)
+        result.skip.append(match_id)
         logger.info(f"Unwanted Type Match: {match['info']['gameType']}/{match_id}")
         return
     elif match["info"]["gameMode"] not in ["CLASSIC", "ARAM"]:
-        matches_delete.append(match_id)
+        result.skip.append(match_id)
         logger.info(f"Unwanted Mode Match: {match['info']['gameMode']}/{match_id}")
+        return
+
+    patch = ".".join(match["info"]["gameVersion"].split(".")[:2])
+    current_patch = get_patch()
+
+    if patch != current_patch:
+        if patch_number(patch) < patch_number(current_patch):
+            result.skip.append(match_id)
+        else:
+            # Data Dragon does not know this patch yet
+            result.drop.append(match_id)
         return
 
     success = False
@@ -376,11 +449,11 @@ def process_match(
                 continue
             elif err.response.status_code == 404:
                 logger.error("Summoner with that ridiculous name not found.")
-                matches_delete.append(match_id)
+                result.drop.append(match_id)
                 break
             elif err.response.status_code == 403:
                 logger.error("Forbidden.")
-                matches_forbidden.append(match_id)
+                result.forbidden.append(match_id)
                 break
             else:
                 logger.debug(err)
@@ -393,123 +466,62 @@ def process_match(
         logger.debug(f"Failed to fetch timeline for match {match_id}")
         return
 
-    patch = (
-        match["info"]["gameVersion"].split(".")[0]
-        + "."
-        + match["info"]["gameVersion"].split(".")[1]
-    )
-
-    if patch != get_patch():
-        matches_delete.append(match_id)
-        return
+    builds = []
+    events = {}
 
     for participant in match["info"]["participants"]:
-        if match["info"]["gameMode"] in ["CLASSIC"]:
-            builds_create.append(
-                {
-                    "matchId": match_id,
-                    "gameEndTimestamp": match["info"]["gameEndTimestamp"],
-                    "championId": participant["championId"],
-                    "championName": participant["championName"],
-                    "teamPosition": participant["teamPosition"],
-                    "individualPosition": participant["individualPosition"],
-                    "lane": participant["lane"],
-                    "item0": participant["item0"],
-                    "item1": participant["item1"],
-                    "item2": participant["item2"],
-                    "item3": participant["item3"],
-                    "item4": participant["item4"],
-                    "item5": participant["item5"],
-                    "item6": participant["item6"],
-                    "start_items": timeline_info[participant["participantId"]][
-                        "START_ITEMS"
-                    ],
-                    "items": timeline_info[participant["participantId"]]["ITEMS"],
-                    "skills": timeline_info[participant["participantId"]][
-                        "SKILL_LEVEL_UP"
-                    ],
-                    "summoner1Id": participant["summoner1Id"],
-                    "summoner2Id": participant["summoner2Id"],
-                    "win": participant["win"],
-                    "defense": participant["perks"]["statPerks"]["defense"],
-                    "flex": participant["perks"]["statPerks"]["flex"],
-                    "offense": participant["perks"]["statPerks"]["offense"],
-                    "primaryStyle": participant["perks"]["styles"][0]["style"],
-                    "primaryPerk1": participant["perks"]["styles"][0]["selections"][
-                        0
-                    ]["perk"],
-                    "primaryPerk2": participant["perks"]["styles"][0]["selections"][
-                        1
-                    ]["perk"],
-                    "primaryPerk3": participant["perks"]["styles"][0]["selections"][
-                        2
-                    ]["perk"],
-                    "primaryPerk4": participant["perks"]["styles"][0]["selections"][
-                        3
-                    ]["perk"],
-                    "subStyle": participant["perks"]["styles"][1]["style"],
-                    "subPerk1": participant["perks"]["styles"][1]["selections"][0][
-                        "perk"
-                    ],
-                    "subPerk2": participant["perks"]["styles"][1]["selections"][1][
-                        "perk"
-                    ],
-                    "patch": patch,
-                }
-            )
-        else:
-            aram_create.append(
-                {
-                    "matchId": match_id,
-                    "gameEndTimestamp": match["info"]["gameEndTimestamp"],
-                    "championId": participant["championId"],
-                    "championName": participant["championName"],
-                    "teamPosition": participant["teamPosition"],
-                    "individualPosition": participant["individualPosition"],
-                    "lane": participant["lane"],
-                    "item0": participant["item0"],
-                    "item1": participant["item1"],
-                    "item2": participant["item2"],
-                    "item3": participant["item3"],
-                    "item4": participant["item4"],
-                    "item5": participant["item5"],
-                    "item6": participant["item6"],
-                    "start_items": timeline_info[participant["participantId"]][
-                        "START_ITEMS"
-                    ],
-                    "items": timeline_info[participant["participantId"]]["ITEMS"],
-                    "skills": timeline_info[participant["participantId"]][
-                        "SKILL_LEVEL_UP"
-                    ],
-                    "summoner1Id": participant["summoner1Id"],
-                    "summoner2Id": participant["summoner2Id"],
-                    "win": participant["win"],
-                    "defense": participant["perks"]["statPerks"]["defense"],
-                    "flex": participant["perks"]["statPerks"]["flex"],
-                    "offense": participant["perks"]["statPerks"]["offense"],
-                    "primaryStyle": participant["perks"]["styles"][0]["style"],
-                    "primaryPerk1": participant["perks"]["styles"][0]["selections"][
-                        0
-                    ]["perk"],
-                    "primaryPerk2": participant["perks"]["styles"][0]["selections"][
-                        1
-                    ]["perk"],
-                    "primaryPerk3": participant["perks"]["styles"][0]["selections"][
-                        2
-                    ]["perk"],
-                    "primaryPerk4": participant["perks"]["styles"][0]["selections"][
-                        3
-                    ]["perk"],
-                    "subStyle": participant["perks"]["styles"][1]["style"],
-                    "subPerk1": participant["perks"]["styles"][1]["selections"][0][
-                        "perk"
-                    ],
-                    "subPerk2": participant["perks"]["styles"][1]["selections"][1][
-                        "perk"
-                    ],
-                    "patch": patch,
-                }
-            )
+        participant_events = timeline_info[participant["participantId"]]
+        events[participant["championId"]] = participant_events
+        stat_perks = participant["perks"]["statPerks"]
+        primary, sub = participant["perks"]["styles"][:2]
+
+        builds.append(
+            {
+                "matchId": match_id,
+                "gameEndTimestamp": match["info"]["gameEndTimestamp"],
+                "championId": participant["championId"],
+                "championName": participant["championName"],
+                "teamPosition": participant["teamPosition"],
+                "individualPosition": participant["individualPosition"],
+                "lane": participant["lane"],
+                "item0": participant["item0"],
+                "item1": participant["item1"],
+                "item2": participant["item2"],
+                "item3": participant["item3"],
+                "item4": participant["item4"],
+                "item5": participant["item5"],
+                "item6": participant["item6"],
+                # Only the ids, the full events are in TIMELINES
+                "start_items": json.dumps([e["itemId"] for e in participant_events["START_ITEMS"]]),
+                "items": json.dumps([e["itemId"] for e in participant_events["ITEMS"]]),
+                "skills": json.dumps([e["skillSlot"] for e in participant_events["SKILL_LEVEL_UP"]]),
+                "summoner1Id": participant["summoner1Id"],
+                "summoner2Id": participant["summoner2Id"],
+                "win": participant["win"],
+                "defense": stat_perks["defense"],
+                "flex": stat_perks["flex"],
+                "offense": stat_perks["offense"],
+                "primaryStyle": primary["style"],
+                "primaryPerk1": primary["selections"][0]["perk"],
+                "primaryPerk2": primary["selections"][1]["perk"],
+                "primaryPerk3": primary["selections"][2]["perk"],
+                "primaryPerk4": primary["selections"][3]["perk"],
+                "subStyle": sub["style"],
+                "subPerk1": sub["selections"][0]["perk"],
+                "subPerk2": sub["selections"][1]["perk"],
+                "patch": patch,
+            }
+        )
+
+    # Only complete matches are stored
+    (result.builds if match["info"]["gameMode"] == "CLASSIC" else result.aram).extend(builds)
+    result.timelines.append(
+        {
+            "matchId": match_id,
+            "gameEndTimestamp": match["info"]["gameEndTimestamp"],
+            "data": timeline.pack_timeline(events),
+        }
+    )
 
     logger.info(f"Match: {match_id}")
-    matches_delete.append(match_id)
+    result.stored.append(match_id)

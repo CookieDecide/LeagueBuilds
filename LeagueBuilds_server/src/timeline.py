@@ -1,3 +1,18 @@
+import json, zlib
+from models.dynamics_db import TIMELINES
+
+
+def pack_timeline(events):
+    """events: {championId: {"START_ITEMS": [...], "ITEMS": [...], "SKILL_LEVEL_UP": [...]}}"""
+    return zlib.compress(json.dumps(events, separators=(",", ":")).encode())
+
+
+def load_timeline(match_id):
+    """All stored events of a match by championId (as text), or None if there are none."""
+    row = TIMELINES.get_or_none(TIMELINES.matchId == match_id)
+    return json.loads(zlib.decompress(row.data)) if row else None
+
+
 def parse_timeline(lol_watcher, my_region, matchId):
     participants = {
         1: {

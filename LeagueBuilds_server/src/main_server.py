@@ -57,6 +57,12 @@ def close_db():
         logger.info("Waiting on DB")
 
 
+def checkpoint_db():
+    """Write the WAL files back. The databases stay open, because the API needs them."""
+    for db in (DYNAMICS_DB, STATICS_DB, BUILDS_DB, LOG_DB):
+        db.execute_sql("pragma wal_checkpoint(TRUNCATE);").fetchall()
+
+
 def open_db():
     DYNAMICS_DB.start()
     DYNAMICS_DB.connect(reuse_if_open=True)
@@ -100,6 +106,7 @@ while True:
     try:
         start = time.time()
         open_db()
+        dynamics.create_indexes()
 
         sortingProcess = threading.Thread(target=sort)
         sortingProcess.daemon = True
@@ -122,7 +129,8 @@ while True:
 
         sortingProcess.join()
 
-        close_db()
+        dynamics.compact_db()
+        checkpoint_db()
         time.sleep(60)
         logger.info(f"Finished all in: {time.time() - start}")
     except KeyboardInterrupt:
@@ -131,4 +139,5 @@ while True:
     except Exception as exc:
         logger.error("Exception:")
         logger.error(exc)
+        time.sleep(30)
         continue
