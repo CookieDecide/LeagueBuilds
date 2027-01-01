@@ -15,6 +15,22 @@ use std::time::Duration;
 
 use tokio::time::sleep;
 
+/// A request without an answer must not block the automatic import.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// After this many failed imports for the same champion the bridge waits for the next champion.
+const MAX_IMPORT_ATTEMPTS: u32 = 3;
+/// Marks the item set that belongs to this app. All other sets belong to the player.
+const ITEM_SET_UID: &str = "1";
+/// Marks the rune page that belongs to this app. All other pages belong to the player.
+const RUNE_PAGE_PREFIX: &str = "LeagueBuilds ";
+
+pub fn server_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(REQUEST_TIMEOUT)
+        .build()
+        .map_err(|error| format!("failed to create HTTP client: {error}"))
+}
+
 #[derive(Deserialize)]
 struct BuildApiResponse {
     #[serde(rename = "championId")]
@@ -85,6 +101,10 @@ pub struct BridgeAppliedState {
     champion_id: String,
     position: String,
     summoner_name: String,
+    rune_option_index: usize,
+    // Counts the imports, so the UI also notices a new import of the same champion.
+    import_id: u64,
+    error: Option<String>,
 }
 
 struct LockfileInfo {
@@ -239,6 +259,7 @@ fn build_lcu_connection(lockfile: &LockfileInfo) -> Result<LcuConnection, String
     let client = reqwest::Client::builder()
         // Match common LCU client libraries: trust loopback endpoint and rely on lockfile auth.
         .danger_accept_invalid_certs(true)
+        .timeout(REQUEST_TIMEOUT)
         .build()
         .map_err(|error| format!("failed to create LCU client: {error}"))?;
 
@@ -310,7 +331,7 @@ async fn request_build(
     position: &str,
     summoner_name: &str,
 ) -> Result<ParsedBuild, String> {
-    let client = reqwest::Client::new();
+    let client = server_client()?;
     let base_url = resolve_server_base_url(server_ip)?;
     let mut endpoint = format!("{}/builds_v1/{}", base_url, champion_id.trim());
 
@@ -485,18 +506,12 @@ async fn fetch_current_summoner_name(connection: &LcuConnection) -> Result<Strin
     }
 }
 
-async fn fetch_account_and_summoner_ids(connection: &LcuConnection) -> Result<(i64, i64), String> {
-    let payload = lcu_get_json(connection, "/lol-summoner/v1/current-summoner/account-and-summoner-ids").await?;
-    let account_id = payload
-        .get("accountId")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| "missing accountId from LCU response".to_string())?;
-    let summoner_id = payload
+async fn fetch_summoner_id(connection: &LcuConnection) -> Result<i64, String> {
+    lcu_get_json(connection, "/lol-summoner/v1/current-summoner/account-and-summoner-ids")
+        .await?
         .get("summonerId")
         .and_then(Value::as_i64)
-        .ok_or_else(|| "missing summonerId from LCU response".to_string())?;
-
-    Ok((account_id, summoner_id))
+        .ok_or_else(|| "missing summonerId from LCU response".to_string())
 }
 
 fn build_itemset_body(
@@ -556,38 +571,53 @@ fn build_itemset_body(
         "startedFrom": "blank",
         "title": champion_name,
         "type": "custom",
-        "uid": "1"
+        "uid": ITEM_SET_UID
     })
 }
 
-async fn delete_current_perks_page(connection: &LcuConnection) -> Result<(), String> {
-    let current_page_response = lcu_request(connection, Method::GET, "/lol-perks/v1/currentpage", None).await?;
-
-    if !current_page_response.status().is_success() {
-        return lcu_send_json(connection, Method::DELETE, "/lol-perks/v1/pages", None).await;
-    }
-
-    let current_page = current_page_response
-        .json::<Value>()
-        .await
-        .map_err(|error| format!("invalid perk page response: {error}"))?;
-
-    if current_page
-        .get("isTemporary")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        lcu_send_json(connection, Method::DELETE, "/lol-perks/v1/pages", None).await
-    } else if let Some(page_id) = current_page.get("id").and_then(Value::as_i64) {
-        lcu_send_json(connection, Method::DELETE, &format!("/lol-perks/v1/pages/{page_id}"), None).await
-    } else {
-        lcu_send_json(connection, Method::DELETE, "/lol-perks/v1/pages", None).await
-    }
+fn page_id(page: &Value) -> Option<i64> {
+    page.get("id").and_then(Value::as_i64)
 }
 
-async fn set_perks(connection: &LcuConnection, champion_id: u64, rune: &RuneLoadout, champion_name: &str) -> Result<(), String> {
+/// The page to overwrite if all slots are in use: one that an older version of this app has left behind
+/// (named like a champion), otherwise the one that was not changed for the longest time.
+fn choose_page_to_replace<'a>(pages: &'a [Value], champion_names: &[String]) -> Option<&'a Value> {
+    let flag = |page: &Value, key: &str| page.get(key).and_then(Value::as_bool);
+    pages
+        .iter()
+        // The client locks the pages that are used for Quick Play.
+        .filter(|page| flag(page, "isTemporary") != Some(true) && flag(page, "isDeletable") != Some(false))
+        .min_by_key(|page| {
+            let name = page.get("name").and_then(Value::as_str).unwrap_or("");
+            let from_app = champion_names.iter().any(|champion| champion == name);
+            (!from_app, page.get("lastModified").and_then(Value::as_u64).unwrap_or(0))
+        })
+}
+
+async fn fetch_champion_names(connection: &LcuConnection) -> Vec<String> {
+    let champions = lcu_get_json(connection, "/lol-game-data/assets/v1/champion-summary.json")
+        .await
+        .unwrap_or_default();
+    champions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|champion| [champion.get("name"), champion.get("alias")])
+        .filter_map(|name| name.and_then(Value::as_str).map(str::to_string))
+        .collect()
+}
+
+/// Writes the runes to the app's own rune page and activates it. The player's pages stay as they are,
+/// unless there is no free slot: then the app takes over one page and uses only that one from then on.
+/// A temporary page would need no free slot, but the client replaces those in champ select.
+async fn set_perks(
+    connection: &LcuConnection,
+    rune: &RuneLoadout,
+    champion_name: &str,
+) -> Result<(), String> {
+    // Without quickPlayChampionIds: the client locks a page with that field, so the player could not delete it.
     let body = json!({
-        "name": champion_name,
+        "name": format!("{RUNE_PAGE_PREFIX}{champion_name}"),
         "primaryStyleId": rune.primary_style,
         "subStyleId": rune.sub_style,
         "selectedPerkIds": [
@@ -601,11 +631,59 @@ async fn set_perks(connection: &LcuConnection, champion_id: u64, rune: &RuneLoad
             rune.flex,
             rune.defense,
         ],
-        "quickPlayChampionIds": [champion_id],
         "current": true
     });
 
-    lcu_send_json(connection, Method::POST, "/lol-perks/v1/pages", Some(body)).await
+    let pages = lcu_get_json(connection, "/lol-perks/v1/pages").await?;
+    let pages = pages.as_array().ok_or_else(|| "could not read the rune pages".to_string())?;
+    let active_page_id = pages
+        .iter()
+        .find(|page| page.get("current").and_then(Value::as_bool) == Some(true))
+        .and_then(page_id);
+    let mut target = pages.iter().find(|page| {
+        page.get("name").and_then(Value::as_str).is_some_and(|name| name.starts_with(RUNE_PAGE_PREFIX))
+            && page.get("isTemporary").and_then(Value::as_bool) != Some(true)
+    });
+
+    if target.is_none() {
+        let inventory = lcu_get_json(connection, "/lol-perks/v1/inventory").await?;
+        if inventory.get("canAddCustomPage").and_then(Value::as_bool) == Some(false) {
+            target = choose_page_to_replace(pages, &fetch_champion_names(connection).await);
+            if target.is_none() {
+                return Err("The League client has no rune page that can be used for the import.".to_string());
+            }
+        }
+    }
+
+    let id = if let Some(id) = target.and_then(page_id) {
+        lcu_send_json(connection, Method::PUT, &format!("/lol-perks/v1/pages/{id}"), Some(body)).await?;
+        id
+    } else {
+        let response = lcu_request(connection, Method::POST, "/lol-perks/v1/pages", Some(body)).await?;
+        if !response.status().is_success() {
+            return Err(format!("The League client refused the rune page ({}).", response.status()));
+        }
+        let page = response
+            .json::<Value>()
+            .await
+            .map_err(|error| format!("invalid rune page response: {error}"))?;
+        page_id(&page).ok_or_else(|| "missing id of the new rune page".to_string())?
+    };
+
+    // The client also stores pages it cannot use and only marks them as invalid.
+    let path = format!("/lol-perks/v1/pages/{id}");
+    if lcu_get_json(connection, &path).await?.get("isValid").and_then(Value::as_bool) != Some(false) {
+        return Ok(());
+    }
+
+    let _ = match target {
+        Some(page) => lcu_send_json(connection, Method::PUT, &path, Some(page.clone())).await,
+        None => lcu_send_json(connection, Method::DELETE, &path, None).await,
+    };
+    if let Some(active_page_id) = active_page_id {
+        let _ = lcu_send_json(connection, Method::PUT, "/lol-perks/v1/currentpage", Some(json!(active_page_id))).await;
+    }
+    Err("The League client did not accept these runes. Your own rune pages were not changed.".to_string())
 }
 
 async fn set_summoners(connection: &LcuConnection, summoners: &[u64], flash_position: &str) -> Result<(), String> {
@@ -654,105 +732,119 @@ async fn set_summoners(connection: &LcuConnection, summoners: &[u64], flash_posi
     .await
 }
 
-async fn set_itemset(
-    connection: &LcuConnection,
-    account_id: i64,
-    summoner_id: i64,
-    champion_id: &str,
-    champion_name: &str,
-    starter_sets: &[Vec<u64>],
-    item_build_paths: &[Vec<u64>],
-    core_items: &[u64],
-    boots: &[u64],
-) -> Result<(), String> {
-    let body = json!({
-        "accountId": account_id,
-        "itemSets": [build_itemset_body(champion_id, champion_name, starter_sets, item_build_paths, core_items, boots)],
-        "timestamp": 0
-    });
+/// Puts the app's item set into the player's list. Only the app's own earlier set is replaced.
+fn merge_item_set(item_sets: &mut Value, new_set: Value) -> Result<(), String> {
+    let sets = item_sets
+        .get_mut("itemSets")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| "could not read the existing item sets".to_string())?;
 
-    lcu_send_json(
-        connection,
-        Method::PUT,
-        &format!("/lol-item-sets/v1/item-sets/{summoner_id}/sets"),
-        Some(body),
-    )
-    .await
+    sets.retain(|set| set.get("uid").and_then(Value::as_str) != Some(ITEM_SET_UID));
+    sets.insert(0, new_set);
+    Ok(())
 }
 
+async fn set_itemset(connection: &LcuConnection, build: &ParsedBuild, champion_name: &str) -> Result<(), String> {
+    let summoner_id = fetch_summoner_id(connection).await?;
+    let path = format!("/lol-item-sets/v1/item-sets/{summoner_id}/sets");
+
+    // The client only stores the whole list, so the existing sets have to be sent back.
+    let mut item_sets = lcu_get_json(connection, &path).await?;
+    merge_item_set(
+        &mut item_sets,
+        build_itemset_body(
+            &build.champion_id,
+            champion_name,
+            &build.starter_sets,
+            &build.item_build_paths,
+            &build.items,
+            &build.boots,
+        ),
+    )?;
+
+    lcu_send_json(connection, Method::PUT, &path, Some(item_sets)).await
+}
+
+/// Imports everything that is switched on and returns the rune option that was used.
 async fn apply_build_to_lcu(
     connection: &LcuConnection,
     champion_id: u64,
     build: &ParsedBuild,
-    summoner_name: &str,
-    import_runes: bool,
-    import_items: bool,
-    import_summoners: bool,
-    flash_position: &str,
+    settings: &BridgeSettings,
     rune_option_index: usize,
-) -> Result<(), String> {
-    let rune = build
-        .runes
-        .get(rune_option_index)
-        .or_else(|| build.runes.first())
-        .ok_or_else(|| "no rune loadout found in build payload".to_string())?;
-
-    if rune_option_index >= build.runes.len() && !build.runes.is_empty() {
-        eprintln!(
-            "LeagueBuilds LCU bridge rune option {} out of range ({} options); using option 1.",
-            rune_option_index + 1,
-            build.runes.len()
-        );
+) -> Result<usize, String> {
+    if !settings.import_runes && !settings.import_summoners && !settings.import_items {
+        eprintln!("LeagueBuilds LCU bridge import skipped: all import options are disabled.");
     }
 
-    let active_champion_name = if build.champion.is_empty() {
+    let rune_option_index = if rune_option_index < build.runes.len() {
+        rune_option_index
+    } else {
+        0
+    };
+    let champion_name = if build.champion.is_empty() {
         champion_id.to_string()
     } else {
         build.champion.clone()
     };
 
-    let (account_id, summoner_id) = fetch_account_and_summoner_ids(connection).await?;
+    // A problem with the runes must not keep the spells and items from being imported.
+    let mut result = Ok(rune_option_index);
 
-    if import_runes {
-        let _ = delete_current_perks_page(connection).await;
-        set_perks(connection, champion_id, rune, &active_champion_name).await?;
+    if settings.import_runes {
+        let imported = match build.runes.get(rune_option_index) {
+            Some(rune) => set_perks(connection, rune, &champion_name).await,
+            None => Err("The server has no runes for this champion.".to_string()),
+        };
+        if let Err(error) = imported {
+            result = Err(error);
+        }
     }
 
-    if import_summoners {
-        if let Err(error) = set_summoners(connection, &build.summoners, flash_position).await {
+    if settings.import_summoners {
+        if let Err(error) = set_summoners(connection, &build.summoners, &settings.flash_position).await {
             // Outside champ select this endpoint is commonly unavailable; keep importing other configured data.
             eprintln!("LeagueBuilds LCU bridge could not set summoner spells (continuing): {error}");
         }
     }
 
-    if import_items {
-        set_itemset(
-            connection,
-            account_id,
-            summoner_id,
-            &build.champion_id,
-            &active_champion_name,
-            &build.starter_sets,
-            &build.item_build_paths,
-            &build.items,
-            &build.boots,
-        )
-        .await?;
-    } else {
-        let _ = (account_id, summoner_id);
+    if settings.import_items {
+        if let Err(error) = set_itemset(connection, build, &champion_name).await {
+            result = result.and(Err(error));
+        }
     }
 
-    if !import_runes && !import_summoners && !import_items {
-        eprintln!("LeagueBuilds LCU bridge import skipped: all import options are disabled.");
-        return Ok(());
-    }
+    result
+}
 
-    let _ = summoner_name;
+fn record_import(
+    state: &BridgeState,
+    champion_id: u64,
+    position: &str,
+    summoner_name: &str,
+    rune_option_index: usize,
+    error: Option<String>,
+) -> Result<(), String> {
+    let mut last_applied = state
+        .last_applied
+        .lock()
+        .map_err(|_| "failed to acquire LCU bridge state lock".to_string())?;
+    let import_id = last_applied.as_ref().map_or(1, |applied| applied.import_id + 1);
+
+    *last_applied = Some(BridgeAppliedState {
+        champion_id: champion_id.to_string(),
+        position: position.trim().to_lowercase(),
+        summoner_name: summoner_name.to_string(),
+        rune_option_index,
+        import_id,
+        error,
+    });
     Ok(())
 }
 
 async fn run_lcu_bridge(state: Arc<BridgeState>) {
     let mut last_champion: Option<u64> = None;
+    let mut failed_imports = (0_u64, 0_u32); // champion and number of failed attempts
     let mut last_lockfile_path: Option<String> = None;
 
     loop {
@@ -792,30 +884,24 @@ async fn run_lcu_bridge(state: Arc<BridgeState>) {
                                         champion_id,
                                         if position.is_empty() { "unknown" } else { position.as_str() }
                                     );
-                                    if let Err(error) = apply_build_to_lcu(
-                                        &connection,
-                                        champion_id,
-                                        &parsed_build,
-                                        &summoner_name,
-                                        settings.import_runes,
-                                        settings.import_items,
-                                        settings.import_summoners,
-                                        settings.flash_position.as_str(),
-                                        settings.rune_option_index,
-                                    )
-                                    .await
-                                    {
-                                        eprintln!("LeagueBuilds LCU bridge failed to apply build: {error}");
-                                    } else {
-                                        last_champion = Some(champion_id);
-                                        if let Ok(mut last_applied) = state.last_applied.lock() {
-                                            *last_applied = Some(BridgeAppliedState {
-                                                champion_id: champion_id.to_string(),
-                                                position: position.to_lowercase(),
-                                                summoner_name: summoner_name.clone(),
-                                            });
+                                    // The selected rune option belongs to the previous champion, a new one starts with the first.
+                                    match apply_build_to_lcu(&connection, champion_id, &parsed_build, &settings, 0).await {
+                                        Ok(rune_option_index) => {
+                                            last_champion = Some(champion_id);
+                                            failed_imports = (0, 0);
+                                            let _ = record_import(&state, champion_id, &position, &summoner_name, rune_option_index, None);
+                                            eprintln!("LeagueBuilds LCU bridge successfully applied build.");
                                         }
-                                        eprintln!("LeagueBuilds LCU bridge successfully applied build.");
+                                        Err(error) => {
+                                            eprintln!("LeagueBuilds LCU bridge failed to apply build: {error}");
+                                            let attempts = if failed_imports.0 == champion_id { failed_imports.1 + 1 } else { 1 };
+                                            failed_imports = (champion_id, attempts);
+                                            if attempts >= MAX_IMPORT_ATTEMPTS {
+                                                last_champion = Some(champion_id);
+                                                failed_imports = (0, 0);
+                                                let _ = record_import(&state, champion_id, &position, &summoner_name, 0, Some(error));
+                                            }
+                                        }
                                     }
                                 }
                                 Err(error) => {
@@ -828,8 +914,8 @@ async fn run_lcu_bridge(state: Arc<BridgeState>) {
                             last_champion = None;
                         }
                         Err(error) => {
+                            // Keep the last champion: importing it again would undo the rune option the player has chosen.
                             eprintln!("LeagueBuilds LCU bridge could not read current champion: {error}");
-                            last_champion = None;
                         }
                     }
                 }
@@ -879,28 +965,15 @@ async fn apply_current_selection_once(state: &Arc<BridgeState>) -> Result<String
     )
     .await?;
 
-    apply_build_to_lcu(
+    let rune_option_index = apply_build_to_lcu(
         &connection,
         champion_id,
         &parsed_build,
-        &summoner_name,
-        settings.import_runes,
-        settings.import_items,
-        settings.import_summoners,
-        settings.flash_position.as_str(),
+        &settings,
         settings.rune_option_index,
     )
     .await?;
-
-    let mut last_applied = state
-        .last_applied
-        .lock()
-        .map_err(|_| "failed to acquire LCU bridge state lock".to_string())?;
-    *last_applied = Some(BridgeAppliedState {
-        champion_id: champion_id.to_string(),
-        position: position.to_lowercase(),
-        summoner_name,
-    });
+    record_import(state, champion_id, &position, &summoner_name, rune_option_index, None)?;
 
     Ok(format!("Applied build for champion {champion_id}"))
 }
@@ -936,28 +1009,15 @@ async fn apply_specific_champion_once(
     )
     .await?;
 
-    apply_build_to_lcu(
+    let rune_option_index = apply_build_to_lcu(
         &connection,
         champion_id,
         &parsed_build,
-        &summoner_name,
-        settings.import_runes,
-        settings.import_items,
-        settings.import_summoners,
-        settings.flash_position.as_str(),
+        &settings,
         settings.rune_option_index,
     )
     .await?;
-
-    let mut last_applied = state
-        .last_applied
-        .lock()
-        .map_err(|_| "failed to acquire LCU bridge state lock".to_string())?;
-    *last_applied = Some(BridgeAppliedState {
-        champion_id: champion_id.to_string(),
-        position: normalized_position,
-        summoner_name,
-    });
+    record_import(state, champion_id, &normalized_position, &summoner_name, rune_option_index, None)?;
 
     Ok(format!("Applied build for champion {champion_id}"))
 }
@@ -1121,4 +1181,177 @@ pub async fn retrigger_lcu_import_for_champion(
         .map_err(|_| "invalid champion_id provided for fallback import".to_string())?;
 
     apply_specific_champion_once(&state, champion_id_parsed, position.unwrap_or_default()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    /// A League client that gives fixed answers and remembers the requests.
+    fn fake_client(answers: Vec<(&'static str, Value)>) -> (LcuConnection, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut request, mut body_size) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let line = line.trim_end().to_lowercase();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(size) = line.strip_prefix("content-length: ") {
+                        body_size = size.parse().unwrap();
+                    }
+                    if request.is_empty() {
+                        let mut parts = line.split(' ');
+                        request = format!("{} {}", parts.next().unwrap().to_uppercase(), parts.next().unwrap());
+                    }
+                }
+                reader.read_exact(&mut vec![0; body_size]).unwrap();
+                let answer = answers.iter().find(|(key, _)| *key == request).map(|(_, value)| value.to_string());
+                seen.lock().unwrap().push(request);
+                let (status, body) = answer.map_or(("404 Not Found", "{}".to_string()), |body| ("200 OK", body));
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+
+        let lockfile = LockfileInfo { port, password: "test".to_string(), protocol: "http".to_string() };
+        (build_lcu_connection(&lockfile).unwrap(), requests)
+    }
+
+    fn runes() -> RuneLoadout {
+        RuneLoadout {
+            primary_style: 8100,
+            primary_perk1: 8112,
+            primary_perk2: 8139,
+            primary_perk3: 8140,
+            primary_perk4: 8106,
+            sub_style: 8200,
+            sub_perk1: 8226,
+            sub_perk2: 8210,
+            offense: 5005,
+            flex: 5008,
+            defense: 5001,
+        }
+    }
+
+    #[test]
+    fn item_sets_of_the_player_are_kept() {
+        let mut item_sets = json!({"accountId": 5, "timestamp": 9, "itemSets": [
+            {"uid": "a", "title": "Mine"}, {"uid": "1", "title": "Ahri"}, {"uid": "b", "title": "Mine too"}
+        ]});
+
+        merge_item_set(&mut item_sets, json!({"uid": ITEM_SET_UID, "title": "Ashe"})).unwrap();
+
+        assert_eq!(item_sets, json!({"accountId": 5, "timestamp": 9, "itemSets": [
+            {"uid": "1", "title": "Ashe"}, {"uid": "a", "title": "Mine"}, {"uid": "b", "title": "Mine too"}
+        ]}));
+        assert!(merge_item_set(&mut json!({}), json!({})).is_err());
+    }
+
+    fn import_runes(answers: Vec<(&'static str, Value)>) -> (Result<(), String>, Vec<String>) {
+        let (connection, requests) = fake_client(answers);
+        let result = tauri::async_runtime::block_on(set_perks(&connection, &runes(), "Ahri"));
+        let changes = requests.lock().unwrap().iter().filter(|request| !request.starts_with("GET")).cloned().collect();
+        (result, changes)
+    }
+
+    #[test]
+    fn runes_go_to_a_new_page_if_the_app_has_none() {
+        let (result, changes) = import_runes(vec![
+            ("GET /lol-perks/v1/pages", json!([{"id": 7, "name": "Ahri", "current": true}])),
+            ("GET /lol-perks/v1/inventory", json!({"canAddCustomPage": true})),
+            ("POST /lol-perks/v1/pages", json!({"id": 8})),
+            ("GET /lol-perks/v1/pages/8", json!({"id": 8, "isValid": true})),
+        ]);
+        assert_eq!(result, Ok(()));
+        assert_eq!(changes, ["POST /lol-perks/v1/pages"]);
+    }
+
+    #[test]
+    fn runes_replace_only_the_page_of_the_app() {
+        let (result, changes) = import_runes(vec![
+            (
+                "GET /lol-perks/v1/pages",
+                json!([{"id": 7, "name": "Mine", "current": true}, {"id": 8, "name": "LeagueBuilds Ashe"}]),
+            ),
+            ("PUT /lol-perks/v1/pages/8", json!({})),
+            ("GET /lol-perks/v1/pages/8", json!({"id": 8, "isValid": true})),
+        ]);
+        assert_eq!(result, Ok(()));
+        assert_eq!(changes, ["PUT /lol-perks/v1/pages/8"]);
+    }
+
+    #[test]
+    fn a_page_is_taken_over_if_all_slots_are_in_use() {
+        let (result, changes) = import_runes(vec![
+            (
+                "GET /lol-perks/v1/pages",
+                json!([{"id": 7, "name": "Mine", "lastModified": 5}, {"id": 8, "name": "Ashe", "lastModified": 9}]),
+            ),
+            ("GET /lol-perks/v1/inventory", json!({"canAddCustomPage": false})),
+            ("GET /lol-game-data/assets/v1/champion-summary.json", json!([{"name": "Ashe", "alias": "Ashe"}])),
+            ("PUT /lol-perks/v1/pages/8", json!({})),
+            ("GET /lol-perks/v1/pages/8", json!({"id": 8, "isValid": true})),
+        ]);
+        assert_eq!(result, Ok(()));
+        assert_eq!(changes, ["PUT /lol-perks/v1/pages/8"]);
+    }
+
+    #[test]
+    fn the_page_to_replace_is_the_oldest_one_that_is_not_locked() {
+        let pages = [
+            json!({"id": 1, "name": "Quick Play", "lastModified": 1, "isDeletable": false}),
+            json!({"id": 2, "name": "New", "lastModified": 9, "isDeletable": true}),
+            json!({"id": 3, "name": "Old", "lastModified": 4, "isDeletable": true}),
+            json!({"id": 4, "name": "Recommended", "lastModified": 2, "isTemporary": true}),
+        ];
+        assert_eq!(choose_page_to_replace(&pages, &["Ashe".to_string()]).and_then(page_id), Some(3));
+        assert!(choose_page_to_replace(&pages[..1], &[]).is_none());
+    }
+
+    #[test]
+    fn invalid_runes_bring_back_the_previous_page() {
+        let (result, changes) = import_runes(vec![
+            ("GET /lol-perks/v1/pages", json!([{"id": 7, "name": "Mine", "current": true}])),
+            ("GET /lol-perks/v1/inventory", json!({"canAddCustomPage": true})),
+            ("POST /lol-perks/v1/pages", json!({"id": 8})),
+            ("GET /lol-perks/v1/pages/8", json!({"id": 8, "isValid": false})),
+            ("DELETE /lol-perks/v1/pages/8", json!({})),
+            ("PUT /lol-perks/v1/currentpage", json!({})),
+        ]);
+        assert!(result.unwrap_err().contains("did not accept these runes"));
+        assert_eq!(
+            changes,
+            ["POST /lol-perks/v1/pages", "DELETE /lol-perks/v1/pages/8", "PUT /lol-perks/v1/currentpage"]
+        );
+    }
+
+    #[test]
+    fn position_is_read_from_champ_select() {
+        for (is_aram, expected) in [(true, "aram"), (false, "utility")] {
+            let (connection, _) = fake_client(vec![
+                (
+                    "GET /lol-champ-select/v1/session",
+                    json!({"allowBattleBoost": is_aram, "allowRerolling": is_aram, "benchEnabled": is_aram, "localPlayerCellId": 2}),
+                ),
+                ("GET /lol-champ-select/v1/summoners/2", json!({"assignedPosition": "utility"})),
+            ]);
+            assert_eq!(tauri::async_runtime::block_on(fetch_position(&connection)), Ok(expected.to_string()));
+        }
+    }
 }
