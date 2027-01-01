@@ -1,6 +1,7 @@
 from riotwatcher import LolWatcher, ApiError, RiotWatcher
 from models.dynamics_db import DYNAMICS_DB, SUMMONER, MATCHES, BUILDS, ARAM, TIMELINES, SKIPPED
 import json, shutil, time, timeline, threading, queue
+import alerts
 import api_key
 from peewee import chunked
 import logging, os
@@ -47,8 +48,12 @@ def api_key_works():
     """Riot answers 403 for a blocked match, but also for everything if the key is invalid."""
     try:
         LolWatcher(api_key.api_key, timeout=30).lol_status_v4.platform_data("euw1")
+        alerts.solved("key", "The Riot API key works again.")
         return True
     except Exception as e:
+        # Other errors (timeout, 5xx) say nothing about the key
+        if isinstance(e, ApiError) and e.response.status_code in (401, 403):
+            alerts.problem("key", "Riot rejects the API key, no new matches are loaded.")
         logger.error(f"API key check failed: {e}")
         return False
 
