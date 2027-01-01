@@ -1,3 +1,4 @@
+import alerts
 import dynamics
 import server
 import threading
@@ -84,14 +85,23 @@ def open_db():
 
 
 def sort():
-    import sorting, statics
+    # Runs in a thread, where an exception would end it without a trace in main.log
+    try:
+        import sorting, statics
 
-    statics.update_champions()
-    statics.update_items()
-    statics.update_summoner()
-    statics.update_maps()
-    statics.update_runes()
-    sorting.sort_pro()
+        statics.update_champions()
+        statics.update_items()
+        statics.update_summoner()
+        statics.update_maps()
+        statics.update_runes()
+        sorting.sort_pro()
+        alerts.solved("sorting", "The builds are being updated again.")
+    except Exception as exc:
+        logger.exception("Sorting failed:")
+        alerts.problem(
+            "sorting",
+            f"Sorting failed ({type(exc).__name__}), the builds are not updated. Details are in main.log.",
+        )
 
 
 abspath = os.path.abspath(__file__)
@@ -102,11 +112,16 @@ serverProcess = threading.Thread(target=server.start_server)
 serverProcess.daemon = True
 serverProcess.start()
 
+alerts.start()
+
 while True:
     try:
         start = time.time()
+        alerts.cycle_started()
         open_db()
         dynamics.create_indexes()
+        # Reports an invalid key, otherwise the cycle only finds no new matches
+        dynamics.api_key_works()
 
         sortingProcess = threading.Thread(target=sort)
         sortingProcess.daemon = True
@@ -133,11 +148,12 @@ while True:
         checkpoint_db()
         time.sleep(60)
         logger.info(f"Finished all in: {time.time() - start}")
+        alerts.solved("cycle", "The cycle finished without errors again.")
     except KeyboardInterrupt:
         close_db()
         sys.exit()
     except Exception as exc:
-        logger.error("Exception:")
-        logger.error(exc)
+        logger.exception("Exception:")
+        alerts.problem("cycle", f"The cycle crashed ({type(exc).__name__}) and starts again. Details are in main.log.")
         time.sleep(30)
         continue

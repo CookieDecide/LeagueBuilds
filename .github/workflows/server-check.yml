@@ -1,0 +1,59 @@
+name: Server check
+
+# Asks the public API from outside, because a server that is down cannot report it.
+# Needs the secret DISCORD_WEBHOOK (the address of a Discord webhook).
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+
+concurrency:
+  group: server-check
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Ask the API for a build
+        id: api
+        run: |
+          for try in 1 2 3; do
+            if curl -fsS --max-time 20 https://leaguebuilds.hopto.org/builds_v1/103/middle | grep -q '"runes"'; then
+              echo "The API answers."
+              exit 0
+            fi
+            echo "Try $try failed."
+            [ "$try" = 3 ] || sleep "${RETRY_SECONDS:-60}"
+          done
+          exit 1
+
+      # Only when the state changed, so that a longer outage is one message
+      - name: Tell Discord
+        if: always() && steps.api.outcome != 'cancelled'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          NOW: ${{ steps.api.outcome }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          before=$(gh run list --repo "$REPO" --workflow server-check.yml --status completed --limit 20 --json conclusion \
+            --jq '[.[].conclusion | select(. == "success" or . == "failure")][0] // "success"')
+          echo "Before: $before, now: $NOW"
+          [ "$before" != "$NOW" ] || exit 0
+          if [ -z "$WEBHOOK" ]; then
+            echo "The secret DISCORD_WEBHOOK is not set."
+            exit 0
+          fi
+          if [ "$NOW" = success ]; then
+            text="✅ The LeagueBuilds server answers again."
+          else
+            text="🔴 The LeagueBuilds server does not answer. $RUN_URL"
+          fi
+          url="${WEBHOOK%/}"
+          jq -n --arg text "$text" '{username: "LeagueBuilds check", content: $text, allowed_mentions: {parse: []}}' |
+            curl -fsS --max-time 20 -o /dev/null -H "Content-Type: application/json" -d @- "${url%/github}"
