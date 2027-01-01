@@ -5,6 +5,9 @@ from playhouse.sqliteq import SqliteQueueDatabase
 if not os.path.exists("../DB"):
     os.mkdir("../DB")
 
+# Sorting and compacting need temporary files that can be larger than /tmp
+os.environ.setdefault("SQLITE_TMPDIR", os.path.abspath("../DB"))
+
 DYNAMICS_DB = SqliteQueueDatabase("../DB/dynamics.db", autostart=False)
 
 
@@ -137,8 +140,37 @@ class ARAM(pw.Model):
         primary_key = pw.CompositeKey("matchId", "championId")
 
 
+class TIMELINES(pw.Model):
+    """Full item and skill events of each match. Use timeline.load_timeline() to read them."""
+
+    matchId = pw.TextField(primary_key=True, unique=True)
+    gameEndTimestamp = pw.IntegerField(index=True)
+    data = pw.BlobField()
+
+    def __str__(self):
+        return self.matchId
+
+    class Meta:
+        database = DYNAMICS_DB
+        table_name = "timelines"
+
+
+class SKIPPED(pw.Model):
+    """Matches that are never needed, so that they are not downloaded again."""
+
+    matchId = pw.TextField(primary_key=True, unique=True)
+    time = pw.IntegerField(index=True)
+
+    def __str__(self):
+        return self.matchId
+
+    class Meta:
+        database = DYNAMICS_DB
+        table_name = "skipped"
+
+
 DYNAMICS_DB.start()
 DYNAMICS_DB.connect()
-DYNAMICS_DB.create_tables([MATCHES, SUMMONER, BUILDS, ARAM])
+DYNAMICS_DB.create_tables([MATCHES, SUMMONER, BUILDS, ARAM, TIMELINES, SKIPPED])
 DYNAMICS_DB.close()
 DYNAMICS_DB.connect()

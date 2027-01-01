@@ -294,6 +294,17 @@ def update_champions():
 
     logger.info("Static Champion")
 
+def patch_number(patch):
+    """ "16.24.1" -> (16, 24), to compare patches"""
+    return tuple(int(part) for part in patch.split(".")[:2])
+
+
+def previous_patch(patches, patch):
+    """The newest of the patches that is older than patch, or None"""
+    older = [p for p in patches if patch_number(p) < patch_number(patch)]
+    return max(older, key=patch_number) if older else None
+
+
 _patch = None
 _patch_time = 0
 _patch_lock = threading.Lock()
