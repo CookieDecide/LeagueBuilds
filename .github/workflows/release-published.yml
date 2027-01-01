@@ -1,0 +1,84 @@
+name: Announce release
+
+# Runs when a release draft is published. Sets the server version on main, the server
+# installs it within 5 minutes, and older clients then tell their users to update.
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag of a published release, if the automatic run failed'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: announce-release
+
+jobs:
+  announce:
+    runs-on: windows-latest
+    name: Update server version
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Check the release
+        id: check
+        shell: bash
+        run: |
+          [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "::error::$TAG is not a version like v1.2.3"; exit 1; }
+          version="${BASH_REMATCH[1]}"
+          [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == "false" ]] || { echo "::error::$TAG is not published"; exit 1; }
+          current=$(sed -nE 's/.*version = "V([0-9.]+)".*/\1/p' LeagueBuilds_server/src/version.py)
+          newest=$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -n 1)
+          if [[ "$version" == "$current" || "$newest" != "$version" ]]; then
+            echo "The server already reports $current, nothing to do for $version."
+            exit 0
+          fi
+          gh release download "$TAG" --pattern LeaguBuilds.exe --dir "$RUNNER_TEMP"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check the signature
+        if: steps.check.outputs.version
+        shell: pwsh
+        run: |
+          $signature = Get-AuthenticodeSignature (Join-Path $env:RUNNER_TEMP "LeaguBuilds.exe")
+          Write-Host "Signature: $($signature.Status) $($signature.StatusMessage)"
+          if ($signature.Status -ne "Valid") {
+            Write-Output "::error::LeaguBuilds.exe in $env:TAG is not signed correctly. Users were not told about it. Replace the file and run this workflow by hand."
+            exit 1
+          }
+          if (-not $signature.TimeStamperCertificate) {
+            Write-Output "::warning::The signature has no timestamp, it becomes invalid when the certificate expires."
+          }
+
+      - name: Set the server version
+        if: steps.check.outputs.version
+        shell: bash
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for try in 1 2 3; do
+            git fetch -q origin main
+            git reset -q --hard origin/main
+            python .github/scripts/set_version.py server "$VERSION"
+            git commit -qam "Server version $VERSION"
+            if git push origin HEAD:main; then
+              echo "The server tells clients about $VERSION within a few minutes." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          done
+          echo "::error::Could not push to main"
+          exit 1
