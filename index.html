@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LeagueBuilds – League of Legends builds from Master+ games</title>
+<meta name="description" content="Free, open source Windows app that shows the most popular League of Legends builds from Master, Grandmaster and Challenger games and sets them up in champion select.">
+<meta property="og:title" content="LeagueBuilds">
+<meta property="og:description" content="The most popular builds from Master, Grandmaster and Challenger games, set up for you in champion select.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://cookiedecide.github.io/LeagueBuilds/assets/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/icon.png">
+<link rel="preload" href="assets/cinzel.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face{font-family:Cinzel;src:url(assets/cinzel.woff2) format("woff2");font-weight:600 700;font-display:swap}
+@font-face{font-family:"Space Grotesk";src:url(assets/space-grotesk.woff2) format("woff2");font-weight:400 700;font-display:swap}
+:root{color-scheme:dark;--bg:#0f1217;--panel:#171c25;--line:#2a3342;--ink:#eef3ff;--soft:#b8c2d6;--teal:#1db19a;--pale:#8ee4d3;--deep:#06231e;--orange:#ea6f2d;--side:max(5vw,20px,calc((100vw - 1240px)/2))}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 "Space Grotesk",system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:Cinzel,Georgia,serif;font-weight:700;line-height:1.1;margin:0;text-wrap:balance}
+h1{font-size:clamp(34px,4.1vw,54px)}
+h2{font-size:clamp(27px,3vw,40px)}
+h3{font-size:20px;line-height:1.3;margin:0 0 6px}
+p{margin:0 0 1em;max-width:62ch}
+a{color:var(--pale);text-underline-offset:3px}
+a:focus-visible{outline:3px solid var(--orange);outline-offset:3px;border-radius:4px}
+img{display:block;max-width:100%;height:auto}
+.band{padding:clamp(48px,7vw,104px) var(--side)}
+.in{max-width:1240px;margin:auto}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 28px;padding:18px var(--side)}
+header b{font:700 21px Cinzel,Georgia,serif;margin-right:auto;display:flex;align-items:center;gap:10px}
+header img{width:34px;border-radius:8px}
+header nav{display:flex;flex-wrap:wrap;gap:0 24px}
+header a{color:var(--soft);text-decoration:none;padding:10px 0}
+header a:hover{color:var(--ink);text-decoration:underline}
+.hero{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,8fr);gap:clamp(28px,4vw,64px);align-items:center;padding:clamp(20px,3vw,48px) 0 clamp(48px,6vw,88px) var(--side);background:radial-gradient(ellipse at 80% 45%,#1d3a44 0,transparent 62%);overflow:hidden}
+.hero p{font-size:19px;color:var(--soft);margin:22px 0 28px}
+.hero a img{width:100%;min-width:620px;border:1px solid var(--line);border-right:0;border-radius:14px 0 0 14px;box-shadow:0 40px 80px -30px #000}
+.btn{display:inline-flex;align-items:center;min-height:52px;padding:10px 26px;border-radius:26px;background:var(--teal);color:var(--deep);font-weight:700;font-size:18px;text-decoration:none}
+.btn:hover{background:#35c9b1}
+.hero small{display:block;color:var(--soft);font-size:15px;margin-top:14px}
+.steps{list-style:none;padding:0;margin:44px 0 0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(24px,4vw,56px)}
+.steps li{border-top:2px solid var(--teal);padding-top:20px}
+.steps p,.soft{color:var(--soft)}
+.parts{background:var(--panel)}
+.two{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,7fr);gap:clamp(28px,5vw,80px)}
+dl{margin:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px clamp(24px,4vw,56px)}
+dt{font-weight:700;font-size:19px}
+dd{margin:4px 0 0;color:var(--soft)}
+.facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px clamp(24px,4vw,56px);margin:44px 0 0}
+.facts div{font-size:16px;color:var(--soft)}
+.facts strong{display:block;font:700 clamp(30px,3.4vw,44px)/1.1 Cinzel,Georgia,serif;color:var(--pale);margin-bottom:8px}
+.get{background:var(--teal);color:var(--deep)}
+.get a{color:var(--deep);font-weight:700}
+.get .btn{background:var(--deep);color:#fff;margin-top:8px}
+.get .btn:hover{background:#0d3a32}
+.get a:focus-visible{outline-color:var(--deep)}
+.get ol{margin:0;padding-left:1.3em}
+.get li{margin-bottom:12px;padding-left:6px}
+footer{font-size:15px;color:var(--soft)}
+footer nav{display:flex;flex-wrap:wrap;gap:4px 28px;margin-bottom:22px}
+footer nav a{padding:10px 0}
+footer p{max-width:90ch;margin-bottom:10px}
+@media(max-width:860px){.hero{grid-template-columns:minmax(0,1fr)}.hero>div{padding-right:max(5vw,20px)}.two,.steps,.facts{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:520px){dl{grid-template-columns:minmax(0,1fr)}header nav{width:100%;gap:0 18px;font-size:16px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header>
+  <b><img src="assets/icon.png" alt="" width="34" height="34">LeagueBuilds</b>
+  <nav><a href="#how">How it works</a><a href="#data">Data</a><a href="#download">Download</a><a href="https://discord.gg/MPFR7NpDaC">Discord</a></nav>
+</header>
+
+<main>
+<section class="hero">
+  <div>
+    <h1>Master-level builds, ready in champion select</h1>
+    <p>LeagueBuilds finds the most popular runes, items, summoner spells and skill orders from Master, Grandmaster and Challenger games. Pick your champion, and the app sets the build up in your League client.</p>
+    <a class="btn" href="https://github.com/CookieDecide/LeagueBuilds/releases/latest">Download for Windows</a>
+    <small>Free and open source. No account needed.</small>
+  </div>
+  <a href="assets/app.webp"><img src="assets/app.webp" width="2400" height="1768" alt="The LeagueBuilds app showing a build for Ahri in the middle lane: summoner spells, skill order, starting items, boots, core items, build paths and three rune options"></a>
+</section>
+
+<section class="band" id="how"><div class="in">
+  <h2>You pick, it does the setup</h2>
+  <ol class="steps">
+    <li><h3>Start the app</h3><p>It finds your League client on its own. You can also look up any champion without the game running.</p></li>
+    <li><h3>Choose a champion</h3><p>LeagueBuilds sees your pick and your role in champion select and loads the matching build. ARAM has its own builds.</p></li>
+    <li><h3>Play</h3><p>Runes, summoner spells and an item set are in your client. Prefer another rune page? Switch between up to three options with one click.</p></li>
+  </ol>
+</div></section>
+
+<section class="band parts"><div class="in two">
+  <div><h2>Everything in one window</h2><p class="soft" style="margin-top:18px">You decide what is imported. Runes, items and summoner spells can be switched off one by one.</p></div>
+  <dl>
+    <div><dt>Runes</dt><dd>Up to three complete rune pages, including stat shards.</dd></div>
+    <div><dt>Summoner spells</dt><dd>The two most popular spells, with Flash on D or F.</dd></div>
+    <div><dt>Skill order</dt><dd>What to level from level 1 to 8.</dd></div>
+    <div><dt>Starting items</dt><dd>The most popular first purchases.</dd></div>
+    <div><dt>Build paths</dt><dd>The first three finished items, in the order they are bought.</dd></div>
+    <div><dt>Boots and core items</dt><dd>The boots and finished items that are bought most often.</dd></div>
+  </dl>
+</div></section>
+
+<section class="band" id="data"><div class="in">
+  <h2>Where the builds come from</h2>
+  <p class="soft" style="margin-top:18px">The LeagueBuilds server collects recent games through the official Riot Games API and evaluates them for each champion and role. It uses the timeline of each game, so it knows what was bought and leveled first. The app only asks the server for the finished result.</p>
+  <div class="facts">
+    <div><strong>Master+</strong>Games of players ranked Master, Grandmaster or Challenger on EUW</div>
+    <div><strong>2 weeks</strong>Older games are removed, so builds follow the current patch</div>
+    <div><strong>Open source</strong>App and server code are <a href="https://github.com/CookieDecide/LeagueBuilds">public on GitHub</a></div>
+  </div>
+</div></section>
+
+<section class="band get" id="download"><div class="in two">
+  <div><h2>Get LeagueBuilds</h2><a class="btn" style="margin-top:24px" href="https://github.com/CookieDecide/LeagueBuilds/releases/latest">Download the latest version</a></div>
+  <ol>
+    <li>Download the .exe file from the latest release on GitHub.</li>
+    <li>Start it. There is nothing to install.</li>
+    <li>Open League of Legends and enter champion select.</li>
+    <li>If something does not work, ask on <a href="https://discord.gg/MPFR7NpDaC">Discord</a> or open an <a href="https://github.com/CookieDecide/LeagueBuilds/issues">issue on GitHub</a>.</li>
+  </ol>
+</div></section>
+</main>
+
+<footer class="band" style="padding-block:44px"><div class="in">
+  <nav><a href="https://github.com/CookieDecide/LeagueBuilds">Source code</a><a href="https://github.com/CookieDecide/LeagueBuilds/blob/main/PRIVACY.md">Privacy policy</a><a href="https://github.com/CookieDecide/LeagueBuilds/releases">All releases</a><a href="https://discord.gg/MPFR7NpDaC">Discord</a></nav>
+  <p>LeagueBuilds isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.</p>
+</div></footer>
+</body>
+</html>
