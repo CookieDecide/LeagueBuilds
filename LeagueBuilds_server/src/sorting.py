@@ -3,6 +3,7 @@ from models.statics_db import ITEMS, CHAMPIONS
 from models.dynamics_db import BUILDS, ARAM
 from models.builds_db import FINALBUILDS
 import time
+from collections import Counter
 from peewee import fn
 from joblib import Parallel, delayed, effective_n_jobs, parallel_backend
 import logging, os
@@ -332,20 +333,15 @@ def sort_items(items):
 
 
 def sort_start_items(start_items):
-    start_item, start_item_count = numpy.unique(start_items, return_counts=True)
-    start_item_count_sort_ind = numpy.argsort(-start_item_count)
+    """The three most popular sets of starting items. They are bought together, so their order doesn't count."""
+    sets = {}
+    for start_item, count in Counter(start_items).most_common():
+        ids = json.loads(start_item)
+        # The first order found is the most common one, it is used for display
+        entry = sets.setdefault(tuple(sorted(ids)), [ids, 0])
+        entry[1] += count
 
-    # if (len(start_item)==0):
-    #    return []
-
-    if len(start_item[start_item_count_sort_ind]) < 3:
-        return [json.loads(start_item[start_item_count_sort_ind][0])]
-    else:
-        return [
-            json.loads(start_item[start_item_count_sort_ind][0]),
-            json.loads(start_item[start_item_count_sort_ind][1]),
-            json.loads(start_item[start_item_count_sort_ind][2]),
-        ]
+    return [ids for ids, _ in sorted(sets.values(), key=lambda entry: -entry[1])[:3]]
 
 
 def sort_items_build(items_build):
