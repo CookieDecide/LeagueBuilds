@@ -93,6 +93,7 @@ struct BridgeSettings {
 struct BridgeState {
     settings: Mutex<BridgeSettings>,
     running: AtomicBool,
+    league_connected: AtomicBool,
     last_applied: Mutex<Option<BridgeAppliedState>>,
 }
 
@@ -135,6 +136,7 @@ fn bridge_state() -> Arc<BridgeState> {
                     rune_option_index: 0,
                 }),
                 running: AtomicBool::new(false),
+                league_connected: AtomicBool::new(false),
                 last_applied: Mutex::new(None),
             })
         })
@@ -859,7 +861,10 @@ async fn run_lcu_bridge(state: Arc<BridgeState>) {
 
             match read_lockfile(&lockfile_path).and_then(|lockfile| build_lcu_connection(&lockfile)) {
                 Ok(connection) => {
-                    match fetch_current_champion(&connection).await {
+                    let current_champion = fetch_current_champion(&connection).await;
+                    state.league_connected.store(current_champion.is_ok(), Ordering::SeqCst);
+
+                    match current_champion {
                         Ok(Some(champion_id)) if Some(champion_id) != last_champion => {
                             let position = fetch_position(&connection).await.unwrap_or_default();
                             let summoner_name = if settings.summoner_name.trim().is_empty() {
@@ -921,11 +926,13 @@ async fn run_lcu_bridge(state: Arc<BridgeState>) {
                 }
                 Err(error) => {
                     eprintln!("LeagueBuilds LCU bridge could not connect to the client: {error}");
+                    state.league_connected.store(false, Ordering::SeqCst);
                     last_champion = None;
                 }
             }
         } else {
             eprintln!("LeagueBuilds LCU bridge could not find a League lockfile.");
+            state.league_connected.store(false, Ordering::SeqCst);
             last_champion = None;
             last_lockfile_path = None;
         }
@@ -1090,6 +1097,11 @@ pub async fn update_lcu_bridge_settings(
     settings.flash_position = flash_position.unwrap_or_else(|| "d".to_string()).to_lowercase();
     settings.rune_option_index = rune_option_index.unwrap_or(0);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn is_league_connected() -> bool {
+    bridge_state().league_connected.load(Ordering::SeqCst)
 }
 
 #[tauri::command]

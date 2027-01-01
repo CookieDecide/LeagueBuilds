@@ -20,14 +20,26 @@ import {
   updateLcuBridgeSettings,
   getLcuBridgeLastApplied,
   getLcuCurrentSummonerName,
+  isLeagueConnected,
   retriggerLcuImport,
   retriggerLcuImportForChampion
 } from "./api";
 import { defaultSettings, loadSettings, saveSettings } from "./config";
-import type { RichBuild } from "./types";
+import type { BridgeAppliedState, RichBuild } from "./types";
 import { version as CLIENT_VERSION } from "../package.json";
 
-const positions = ["", "top", "jungle", "middle", "bottom", "utility"];
+const positions = ["", "top", "jungle", "middle", "bottom", "utility", "aram"];
+const positionLabels: Record<string, string> = {
+  "": "All positions",
+  top: "Top",
+  jungle: "Jungle",
+  middle: "Mid",
+  bottom: "Bot",
+  utility: "Support",
+  aram: "ARAM"
+};
+// Below this pick rate a build is based on so few games that chance plays a big part.
+const FEW_GAMES_PICKRATE = 0.001;
 const LATEST_RELEASE_URL = "https://github.com/CookieDecide/LeagueBuilds/releases/latest";
 const INCOGNITO_TOGGLE_KEY = "F10";
 
@@ -349,31 +361,25 @@ function TooltipTile({
       onBlur={() => setIsOpen(false)}
     >
       {children}
-      <div
-        ref={panelRef}
-        className={`tooltip-panel ${isOpen ? "is-open" : ""}`.trim()}
-        style={panelStyle}
-      >
-        <strong>{title}</strong>
-        {htmlDescription ? (
-          <p dangerouslySetInnerHTML={{ __html: htmlDescription }} />
-        ) : description ? (
-          <p>{description}</p>
-        ) : null}
-        {videoUrl ? (
-          <video
-            className="tooltip-video"
-            src={videoUrl}
-            autoPlay
-            muted
-            loop
-            playsInline
-            preload="none"
-          />
-        ) : null}
-      </div>
+      {isOpen ? (
+        <div ref={panelRef} className="tooltip-panel" style={panelStyle}>
+          <strong>{title}</strong>
+          {htmlDescription ? (
+            <p dangerouslySetInnerHTML={{ __html: htmlDescription }} />
+          ) : description ? (
+            <p>{description}</p>
+          ) : null}
+          {videoUrl ? (
+            <video className="tooltip-video" src={videoUrl} autoPlay muted loop playsInline />
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
+}
+
+function getPositionLabel(position: string): string {
+  return positionLabels[position.toLowerCase()] ?? position;
 }
 
 function importErrorText(error: unknown, fallback: string): string {
@@ -391,7 +397,7 @@ export default function App() {
   const [importSummoners, setImportSummoners] = useState(initialSettings.importSummoners);
   const [flashPosition, setFlashPosition] = useState<"d" | "f">(initialSettings.flashPosition);
   const [runeOptionIndex, setRuneOptionIndex] = useState(initialSettings.runeOptionIndex);
-  const [championId, setChampionId] = useState("22");
+  const [championId, setChampionId] = useState("");
   const [position, setPosition] = useState("");
   const [build, setBuild] = useState<RichBuild | null>(null);
   const [dataDragonVersion, setDataDragonVersion] = useState("16.7.1");
@@ -407,6 +413,8 @@ export default function App() {
   const [championEntries, setChampionEntries] = useState<Array<{ id: string; name: string }>>([]);
   const [championNames, setChampionNames] = useState<string[]>([]);
   const [error, setError] = useState<string>("");
+  const [leagueConnected, setLeagueConnected] = useState(false);
+  const [lastImport, setLastImport] = useState<BridgeAppliedState | null>(null);
   const lastBridgeImportIdRef = useRef<number | null>(null);
   const hasAutoFilledSummonerRef = useRef(false);
 
@@ -786,6 +794,32 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
 
+    const updateStatus = async () => {
+      try {
+        const [connected, applied] = await Promise.all([isLeagueConnected(), getLcuBridgeLastApplied()]);
+        if (!cancelled) {
+          setLeagueConnected(connected);
+          setLastImport((previous) => (previous?.import_id === applied?.import_id ? previous : applied));
+        }
+      } catch (statusError) {
+        console.error("Failed to read the import status", statusError);
+      }
+    };
+
+    void updateStatus();
+    const interval = window.setInterval(() => {
+      void updateStatus();
+    }, 2000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
     const loadServerVersion = async () => {
       setLoadingVersion(true);
 
@@ -1073,17 +1107,37 @@ export default function App() {
     ? orderSummonersByFlashPreference(build.summoners, flashPosition)
     : [];
 
+  const isImportOff = !importRunes && !importItems && !importSummoners;
+  const importedBuild = lastImport
+    ? [championIdToName[lastImport.champion_id] ?? "", lastImport.position ? getPositionLabel(lastImport.position) : ""]
+        .filter(Boolean)
+        .join(", ")
+    : "";
+  const status = !leagueConnected
+    ? { kind: "waiting", text: "Waiting for League" }
+    : isImportOff
+      ? { kind: "waiting", text: "Auto import is off" }
+      : lastImport?.error
+        ? { kind: "failed", text: "Import failed" }
+        : importedBuild
+          ? { kind: "ready", text: `Imported: ${importedBuild}` }
+          : { kind: "ready", text: "Connected to League" };
+  const isBasedOnFewGames = build !== null && Number(build.championPickrate) < FEW_GAMES_PICKRATE;
+
   return (
     <main className="app-shell">
       <aside className="import-sidebar">
-        <h2>Import Options</h2>
+        <p className={`league-status league-status-${status.kind}`} role="status">
+          {status.text}
+        </p>
+        <h2>Auto Import</h2>
         <label>
           <input
             type="checkbox"
             checked={importRunes}
             onChange={(e) => setImportRunes(e.target.checked)}
           />
-          Import Runes
+          Runes
         </label>
         <label>
           <input
@@ -1091,7 +1145,7 @@ export default function App() {
             checked={importItems}
             onChange={(e) => setImportItems(e.target.checked)}
           />
-          Import Items
+          Items
         </label>
         <label>
           <input
@@ -1099,10 +1153,10 @@ export default function App() {
             checked={importSummoners}
             onChange={(e) => setImportSummoners(e.target.checked)}
           />
-          Import Summoners
+          Summoner Spells
         </label>
         <label>
-          Flash Key
+          Flash on
           <select
             value={flashPosition}
             onChange={(e) => {
@@ -1117,14 +1171,9 @@ export default function App() {
       </aside>
 
       <div className="main-content">
-        <section className="hero">
-          <p className="eyebrow">LeagueBuilds Desktop</p>
-          <h1>Build Optimizer</h1>
-          <p className="lead">Find the perfect build for your League of Legends champion</p>
-        </section>
-
         <section className="panel">
           <form className="lookup-form" onSubmit={onFetchBuild}>
+          <h1>LeagueBuilds</h1>
           {incognitoOverride ? (
             <>
               <label>
@@ -1162,12 +1211,12 @@ export default function App() {
           ) : null}
 
           <label>
-            Champion (Name or ID)
+            Champion
             <input
               value={championId}
               onChange={(e) => onChampionInputChange(e.target.value)}
               onBlur={onChampionInputBlur}
-              placeholder="Ashe or 22"
+              placeholder="Search a champion"
               list="champion-name-suggestions"
               autoComplete="off"
               required
@@ -1184,7 +1233,7 @@ export default function App() {
             <select value={position} onChange={(e) => setPosition(e.target.value)}>
               {positions.map((entry) => (
                 <option key={entry || "all"} value={entry}>
-                  {entry || "(overall)"}
+                  {getPositionLabel(entry)}
                 </option>
               ))}
             </select>
@@ -1192,7 +1241,7 @@ export default function App() {
 
           <div className="actions">
             <button type="submit" disabled={loadingBuild}>
-              {loadingBuild ? "Loading build..." : "Fetch Build"}
+              {loadingBuild ? "Loading..." : "Show Build"}
             </button>
             {incognitoOverride ? (
               <>
@@ -1228,6 +1277,17 @@ export default function App() {
         ) : null}
 
         {error ? <section className="error-box">{error}</section> : null}
+
+        {!build && !error ? (
+          <section className="start-screen">
+            <h2>Pick a champion in League</h2>
+            <p>
+              As soon as you pick or hover a champion, LeagueBuilds imports the most popular runes, items and summoner
+              spells of Master, Grandmaster and Challenger players.
+            </p>
+            <p>To look at a build without importing it, search for a champion above.</p>
+          </section>
+        ) : null}
 
         {build ? (
           <section className="build-display dashboard-grid">
@@ -1302,9 +1362,12 @@ export default function App() {
                     </div>
                     <div className="stat">
                       <span className="label">Position</span>
-                      <span className="value">{build.position || "Overall"}</span>
+                      <span className="value">{getPositionLabel(build.position)}</span>
                     </div>
                   </div>
+                  {isBasedOnFewGames ? (
+                    <p className="few-games-note">Rarely played here, so this build is based on few games.</p>
+                  ) : null}
                 </div>
               </div>
             </article>
@@ -1347,7 +1410,7 @@ export default function App() {
 
                         return (
                           <div key={index} className="skill-level">
-                            <span className="level">Level {index + 1}</span>
+                            <span className="level">Lv {index + 1}</span>
                             <span className={`skill-id spell-letter spell-${spellKey}`}>{spellLabel}</span>
                           </div>
                         );
@@ -1492,7 +1555,7 @@ export default function App() {
                           }}
                           disabled={loadingRetriggerImport}
                         >
-                          {isSelectedRuneOption ? "Selected for Import" : "Select for Import"}
+                          {isSelectedRuneOption ? "Selected" : "Use These Runes"}
                         </button>
                       </div>
                       <div className="rune-loadout-header">
@@ -1534,12 +1597,12 @@ export default function App() {
                       <div className="rune-perk-columns">
                         <div className="rune-perk-column">
                           <div className="rune-perks-grid rune-perks-grid-primary">
-                            {primaryPerks.map(({ perkId, meta }) => (
+                            {primaryPerks.map(({ perkId, meta }, perkIndex) => (
                               <TooltipTile
                                 key={`primary-perk-${index}-${perkId}`}
                                 title={meta?.name || `Rune ${perkId}`}
                                 description={stripHtml(meta?.shortDesc || meta?.longDesc)}
-                                className="rune-perk"
+                                className={`rune-perk${perkIndex === 0 ? " rune-keystone" : ""}`}
                               >
                                 {meta?.icon ? (
                                   <img

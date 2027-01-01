@@ -3,6 +3,7 @@
 mod lcu_bridge;
 
 use serde::{Deserialize, Serialize};
+use tauri_plugin_window_state::StateFlags;
 
 #[derive(Serialize, Deserialize)]
 struct BuildApiResponse {
@@ -274,11 +275,17 @@ fn resolve_server_base_url(server_input: &str) -> Result<String, String> {
 }
 
 fn main() {
+    let window_state = tauri_plugin_window_state::Builder::default()
+        .with_state_flags(StateFlags::POSITION | StateFlags::SIZE | StateFlags::MAXIMIZED)
+        .build();
+
     tauri::Builder::default()
+        .plugin(window_state)
         .invoke_handler(tauri::generate_handler![
             lcu_bridge::start_lcu_bridge,
             lcu_bridge::update_lcu_bridge_settings,
             lcu_bridge::get_lcu_bridge_last_applied,
+            lcu_bridge::is_league_connected,
             lcu_bridge::get_lcu_current_summoner_name,
             lcu_bridge::retrigger_lcu_import,
             lcu_bridge::retrigger_lcu_import_for_champion,
