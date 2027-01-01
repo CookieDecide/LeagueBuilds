@@ -377,6 +377,12 @@ function TooltipTile({
   );
 }
 
+function importErrorText(error: unknown, fallback: string): string {
+  // Errors of the Tauri commands are plain strings.
+  const detail = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return detail ? `${fallback} ${detail}` : fallback;
+}
+
 export default function App() {
   const initialSettings = useMemo(() => loadSettings(), []);
   const [serverIp, setServerIp] = useState(initialSettings.serverIp);
@@ -403,7 +409,7 @@ export default function App() {
   const [championEntries, setChampionEntries] = useState<Array<{ id: string; name: string }>>([]);
   const [championNames, setChampionNames] = useState<string[]>([]);
   const [error, setError] = useState<string>("");
-  const lastBridgeAppliedKeyRef = useRef<string>("");
+  const lastBridgeImportIdRef = useRef<number | null>(null);
   const hasAutoFilledSummonerRef = useRef(false);
   const hasOpenedReleasePageRef = useRef(false);
 
@@ -746,15 +752,12 @@ export default function App() {
     }
 
     const normalizedPosition = (lastApplied.position || "").toLowerCase();
-    const appliedKey = [lastApplied.champion_id, normalizedPosition].join(":");
-    if (!force && appliedKey === lastBridgeAppliedKeyRef.current) {
+    const importId = lastApplied.import_id;
+    if (!force && importId === lastBridgeImportIdRef.current) {
       return;
     }
 
-    const previousAppliedKey = lastBridgeAppliedKeyRef.current;
-    const isNewBuild = appliedKey !== previousAppliedKey;
-
-    lastBridgeAppliedKeyRef.current = appliedKey;
+    lastBridgeImportIdRef.current = importId;
     setChampionId(championIdToName[lastApplied.champion_id] || lastApplied.champion_id);
     setPosition(normalizedPosition);
 
@@ -769,19 +772,25 @@ export default function App() {
 
     const effectiveServerIp = serverIp.trim() || defaultSettings.serverIp;
 
-    const baseBuild = await fetchBuild({
+    const richBuild = await fetchBuild({
       serverIp: effectiveServerIp,
       championId: lastApplied.champion_id,
       position: normalizedPosition,
       summonerName: effectiveSummoner
+    }).then((baseBuild) => enrichBuildWithMetadata(dataDragonVersion, baseBuild)).catch((err) => {
+      // Try again with the next sync.
+      if (lastBridgeImportIdRef.current === importId) {
+        lastBridgeImportIdRef.current = null;
+      }
+      throw err;
     });
 
-    const richBuild = await enrichBuildWithMetadata(dataDragonVersion, baseBuild);
-    setBuild(richBuild);
-    if (isNewBuild) {
-      setRuneOptionIndex(0);
+    if (lastBridgeImportIdRef.current !== importId) {
+      return; // A newer import is already being shown.
     }
-    setError("");
+    setBuild(richBuild);
+    setRuneOptionIndex(lastApplied.rune_option_index);
+    setError(lastApplied.error ?? "");
   }, [dataDragonVersion, serverIp, summonerName, incognitoOverride, championIdToName]);
 
   useEffect(() => {
@@ -980,7 +989,7 @@ export default function App() {
     try {
       await retriggerImportWithRuneOption(runeOptionIndex);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to retrigger import.");
+      setError(importErrorText(err, "Unable to retrigger import."));
     } finally {
       setLoadingRetriggerImport(false);
     }
@@ -998,7 +1007,7 @@ export default function App() {
     try {
       await retriggerImportWithRuneOption(index);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to import selected rune option.");
+      setError(importErrorText(err, "Unable to import selected rune option."));
     } finally {
       setLoadingRetriggerImport(false);
     }
@@ -1022,7 +1031,7 @@ export default function App() {
     try {
       await retriggerImportWithRuneOption(runeOptionIndex, nextFlashPosition);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to reimport after flash key change.");
+      setError(importErrorText(err, "Unable to reimport after flash key change."));
     } finally {
       setLoadingRetriggerImport(false);
     }

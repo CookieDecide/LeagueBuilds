@@ -82,7 +82,7 @@ async fn fetch_build(
     position: Option<String>,
     summoner_name: Option<String>,
 ) -> Result<BuildApiResponse, String> {
-    let client = reqwest::Client::new();
+    let client = lcu_bridge::server_client()?;
     let position = position.unwrap_or_default();
     let summoner_name = summoner_name.unwrap_or_else(|| "INCOGNITO".to_string());
     let base_url = resolve_server_base_url(&server_ip)?;
@@ -112,7 +112,7 @@ async fn fetch_build(
 
 #[tauri::command]
 async fn fetch_version(server_ip: String) -> Result<String, String> {
-    let client = reqwest::Client::new();
+    let client = lcu_bridge::server_client()?;
     let base_url = resolve_server_base_url(&server_ip)?;
     let endpoint = format!("{}/version", base_url);
 
@@ -137,7 +137,7 @@ async fn fetch_champion_metadata(
     server_ip: String,
     champion_id: String,
 ) -> Result<ChampionMetadata, String> {
-    let client = reqwest::Client::new();
+    let client = lcu_bridge::server_client()?;
     let base_url = resolve_server_base_url(&server_ip)?;
     let endpoint = format!(
         "{}/metadata/champion/{}",
@@ -166,7 +166,7 @@ async fn fetch_item_metadata(
     server_ip: String,
     item_id: String,
 ) -> Result<ItemMetadata, String> {
-    let client = reqwest::Client::new();
+    let client = lcu_bridge::server_client()?;
     let base_url = resolve_server_base_url(&server_ip)?;
     let endpoint = format!(
         "{}/metadata/item/{}",
@@ -195,7 +195,7 @@ async fn fetch_summoner_metadata(
     server_ip: String,
     summoner_id: String,
 ) -> Result<SummonerMetadata, String> {
-    let client = reqwest::Client::new();
+    let client = lcu_bridge::server_client()?;
     let base_url = resolve_server_base_url(&server_ip)?;
     let endpoint = format!(
         "{}/metadata/summoner/{}",
@@ -224,7 +224,7 @@ async fn fetch_rune_metadata(
     server_ip: String,
     rune_id: String,
 ) -> Result<RuneMetadata, String> {
-    let client = reqwest::Client::new();
+    let client = lcu_bridge::server_client()?;
     let base_url = resolve_server_base_url(&server_ip)?;
     let endpoint = format!(
         "{}/metadata/rune/{}",

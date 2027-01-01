@@ -133,4 +133,7 @@ export type BridgeAppliedState = {
   champion_id: string;
   position: string;
   summoner_name: string;
+  rune_option_index: number;
+  import_id: number;
+  error: string | null;
 };
