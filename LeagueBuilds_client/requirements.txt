@@ -1,6 +1,5 @@
-Kivy==2.3.1
 lcu_driver==3.0.2
-numpy==2.4.4
-peewee==4.0.4
+peewee==4.5.5
 riotwatcher==3.3.1
 eel==0.18.2
+requests==2.34.2
