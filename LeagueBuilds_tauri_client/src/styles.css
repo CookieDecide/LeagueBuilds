@@ -24,11 +24,12 @@ body {
   background: radial-gradient(circle at 20% 5%, #1d2330 0%, transparent 34%),
     linear-gradient(160deg, var(--bg-0), var(--bg-1));
   min-height: 100vh;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .app-shell {
-  max-width: 1200px;
+  max-width: 1400px;
   margin: 0 auto;
   padding: 0.25rem;
   display: grid;
@@ -80,37 +81,37 @@ body {
   accent-color: var(--accent);
 }
 
-.hero {
-  animation: rise 420ms ease-out;
-  margin-bottom: 0.15rem;
-}
-
-.hero h1 {
+.league-status {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
   margin: 0;
-  font-family: "Cinzel", serif;
-  font-size: clamp(1.1rem, 1.8vw, 1.6rem);
-}
-
-.eyebrow {
-  margin-bottom: 0.4rem;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: #8ee4d3;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid #252b36;
+  font-size: 0.78rem;
   font-weight: 700;
-  font-size: 0.72rem;
+  line-height: 1.25;
 }
 
-.lead {
-  color: var(--ink-soft);
-  max-width: 65ch;
-  margin: 0 0 0;
-  font-size: 0.8rem;
+.league-status::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: #7d8aa0;
+}
+
+.league-status-ready::before {
+  background: #4fe39b;
+}
+
+.league-status-failed::before {
+  background: var(--danger);
 }
 
 .panel {
-  margin-top: 0.2rem;
   display: grid;
-  grid-template-columns: 2fr 1fr;
   gap: 0.3rem;
 }
 
@@ -124,15 +125,24 @@ body {
 }
 
 .lookup-form {
-  padding: 0.5rem;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.35rem;
+  padding: 0.5rem 0.7rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.9rem;
+}
+
+.lookup-form h1 {
+  margin: 0;
+  font-family: "Cinzel", serif;
+  font-size: 1.25rem;
 }
 
 .lookup-form label {
-  display: grid;
-  gap: 0.35rem;
+  flex: 1 1 200px;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
   font-size: 0.78rem;
   color: var(--ink-soft);
 }
@@ -155,12 +165,15 @@ body {
   border: 1px solid #384559;
   border-radius: 6px;
   padding: 0.45rem 0.55rem;
+  flex: 1 1 auto;
+  min-width: 0;
   font: inherit;
   color: #eaf1ff;
   background: #111722;
 }
 
 .input-with-inline-action {
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
   gap: 0.35rem;
@@ -185,7 +198,6 @@ body {
 }
 
 .actions {
-  grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
   gap: 0.6rem;
@@ -218,7 +230,17 @@ button:disabled {
 }
 
 .status-card {
-  padding: 0.5rem;
+  padding: 0.5rem 0.7rem;
+  font-size: 0.8rem;
+}
+
+.status-card h2,
+.status-card p {
+  margin: 0 0 0.25rem;
+}
+
+.status-card h2 {
+  font-size: 0.9rem;
 }
 
 .update-banner {
@@ -249,8 +271,36 @@ button:disabled {
 .error-box {
   margin-top: 0.7rem;
   padding: 0.7rem 0.85rem;
-  border-color: #ffccc7;
-  color: var(--danger);
+  border-color: #7a3038;
+  color: #ff9a9a;
+  font-size: 0.85rem;
+}
+
+.start-screen {
+  max-width: 62ch;
+  margin: 16vh auto 0;
+  padding: 0 1rem;
+  text-align: center;
+  color: var(--ink-soft);
+  line-height: 1.5;
+}
+
+.start-screen h2 {
+  margin: 0 0 0.5rem;
+  font-family: "Cinzel", serif;
+  font-size: 1.3rem;
+  color: var(--ink);
+}
+
+.start-screen p {
+  margin: 0 0 0.6rem;
+  font-size: 0.9rem;
+}
+
+.few-games-note {
+  margin: 0;
+  font-size: 0.74rem;
+  color: #ffd66b;
 }
 
 /* Build Display Styles */
@@ -355,16 +405,16 @@ button:disabled {
   position: absolute;
   top: -7px;
   left: -7px;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   border-radius: 999px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 0.56rem;
+  font-size: 0.68rem;
   font-weight: 700;
-  color: #fff;
-  background: var(--accent-2);
+  color: #1a0d05;
+  background: #ff9a5c;
   border: 1px solid rgba(255, 255, 255, 0.35);
 }
 
@@ -384,7 +434,7 @@ button:disabled {
 
 .champion-title {
   margin: 0;
-  font-size: 0.64rem;
+  font-size: 0.72rem;
   color: var(--accent);
   text-transform: uppercase;
   letter-spacing: 0.1em;
@@ -409,14 +459,14 @@ button:disabled {
 }
 
 .stat .label {
-  font-size: 0.55rem;
+  font-size: 0.68rem;
   color: var(--ink-soft);
   text-transform: uppercase;
   font-weight: 700;
 }
 
 .stat .value {
-  font-size: 0.8rem;
+  font-size: 0.95rem;
   font-weight: 700;
   color: var(--accent);
 }
@@ -596,35 +646,24 @@ button:disabled {
   background: rgba(8, 10, 14, 0.97);
   color: #f4f7f5;
   box-shadow: 0 16px 30px -18px rgba(0, 0, 0, 0.55);
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(4px);
-  transition: opacity 120ms ease, transform 120ms ease;
+  animation: fade-in 120ms ease;
   overflow: auto;
   overscroll-behavior: contain;
-}
-
-.tooltip-panel.is-open,
-.tooltip-tile:hover .tooltip-panel,
-.tooltip-tile:focus-within .tooltip-panel {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateY(0);
 }
 
 .tooltip-panel strong {
   display: block;
   margin-bottom: 0.2rem;
-  font-size: 0.72rem;
+  font-size: 0.84rem;
   color: #fff;
 }
 
 .tooltip-panel p {
   margin: 0;
-  font-size: 0.68rem;
+  font-size: 0.78rem;
   line-height: 1.35;
   color: #dce7e2;
-  max-height: 120px;
+  max-height: 160px;
   overflow: auto;
 }
 
@@ -823,12 +862,22 @@ button:disabled {
 }
 
 .rune-perks-grid {
+  height: 100%;
   display: grid;
   gap: 0.15rem;
 }
 
 .rune-perks-grid-primary {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.rune-keystone {
+  grid-column: 1 / -1;
+}
+
+.rune-keystone .rune-icon {
+  width: 38px;
+  height: 38px;
 }
 
 .rune-perks-grid-secondary {
@@ -849,6 +898,7 @@ button:disabled {
   border-radius: 6px;
   background: #111722;
   border: 1px solid #202837;
+  align-content: center;
   text-align: center;
 }
 
@@ -926,8 +976,8 @@ button:disabled {
 
 .core-items-hint {
   margin: 0 0 0.3rem 0;
-  font-size: 0.62rem;
-  color: #8fa1bd;
+  font-size: 0.72rem;
+  color: #a3b3cb;
 }
 
 .item-card,
@@ -983,8 +1033,8 @@ button:disabled {
 .set-label {
   margin: 0 0 0.28rem 0;
   font-weight: 700;
-  font-size: 0.62rem;
-  color: #9eb0cc;
+  font-size: 0.74rem;
+  color: #b3c2da;
 }
 
 .items-row {
@@ -1032,21 +1082,22 @@ button:disabled {
   gap: 0.45rem;
 }
 
-.rune-option-button {
-  border: 1px solid #30425c;
-  background: #0f1724;
-  color: #b5c7df;
-  border-radius: 999px;
-  font-size: 0.58rem;
-  font-weight: 700;
-  padding: 0.16rem 0.5rem;
-  cursor: pointer;
+button.rune-option-button {
+  border: 1px solid #3f587b;
+  background: #16202f;
+  color: #dbe7f8;
+  font-size: 0.72rem;
+  padding: 0.2rem 0.6rem;
 }
 
-.rune-option-button.selected {
+button.rune-option-button:hover:not(:disabled) {
+  background: #213049;
+}
+
+button.rune-option-button.selected {
   border-color: #5fb4ff;
   color: #d9efff;
-  background: #15314f;
+  background: #1b4470;
 }
 
 .rune-loadout-selected {
@@ -1056,8 +1107,8 @@ button:disabled {
 
 .rune-icon,
 .rune-icon-placeholder {
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
 }
 
 .rune-item h4 {
@@ -1109,10 +1160,9 @@ button:disabled {
 
 .skill-level .level {
   display: block;
-  font-size: 0.44rem;
+  font-size: 0.68rem;
   color: var(--ink-soft);
   margin-bottom: 0;
-  text-transform: uppercase;
   font-weight: 700;
   line-height: 1;
 }
@@ -1176,8 +1226,8 @@ button:disabled {
 }
 
 .build-path-item img {
-  width: 24px;
-  height: 24px;
+  width: 30px;
+  height: 30px;
   border-radius: 6px;
 }
 
@@ -1185,6 +1235,12 @@ button:disabled {
   font-size: 0.85rem;
   font-weight: 800;
   color: #dbe8ff;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
 }
 
 @keyframes rise {
@@ -1212,6 +1268,16 @@ button:disabled {
   .boots-card,
   .runes-card {
     grid-column: span 6;
+  }
+
+  .champion-card,
+  .abilities-card {
+    grid-row: auto;
+  }
+
+  .starter-items-card,
+  .build-paths-card {
+    grid-column: span 3;
   }
 
   .ability-grid {

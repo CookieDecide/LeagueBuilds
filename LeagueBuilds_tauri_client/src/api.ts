@@ -156,6 +156,10 @@ export async function getLcuBridgeLastApplied(): Promise<BridgeAppliedState | nu
   return invoke<BridgeAppliedState | null>("get_lcu_bridge_last_applied");
 }
 
+export async function isLeagueConnected(): Promise<boolean> {
+  return invoke<boolean>("is_league_connected");
+}
+
 export async function getLcuCurrentSummonerName(): Promise<string | null> {
   return invoke<string | null>("get_lcu_current_summoner_name");
 }

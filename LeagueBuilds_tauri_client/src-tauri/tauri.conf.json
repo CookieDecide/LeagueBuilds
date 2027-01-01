@@ -14,8 +14,11 @@
       {
         "title": "LeagueBuilds Desktop",
         "width": 1200,
-        "height": 980,
-        "resizable": false
+        "height": 860,
+        "minWidth": 900,
+        "minHeight": 560,
+        "resizable": true,
+        "preventOverflow": true
       }
     ],
     "security": {
