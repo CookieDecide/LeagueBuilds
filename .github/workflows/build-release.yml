@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Optional release tag (defaults to pushed tag, or v<tauri-version> on manual runs)'
+        description: 'Optional release tag like v1.2.3 (default: the next patch version)'
         required: false
       release_details:
         description: 'Optional custom markdown for the Release Details section. Current Release and Major Changes are filled automatically.'
@@ -33,80 +33,54 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Resolve release tag and optionally bump versions
+      - name: Resolve release tag and set the version
         id: versioning
-        shell: pwsh
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          PUBLISH: ${{ inputs.publish_release }}
         run: |
-          $publishRelease = "${{ github.event.inputs.publish_release }}" -eq "true"
-          $tagInput = "${{ github.event.inputs.tag || '' }}".Trim()
+          set -euo pipefail
+          is_draft() { gh release view "$1" --json isDraft --jq .isDraft 2> /dev/null || echo none; }
 
-          if ($tagInput -ne "") {
-            $tag = $tagInput
-          } else {
-            $currentTauriVersion = (Get-Content "LeagueBuilds_tauri_client/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
-            $tag = "v$currentTauriVersion"
-          }
+          current=$(python -c 'import json; print(json.load(open("LeagueBuilds_tauri_client/src-tauri/tauri.conf.json", encoding="utf-8"))["version"])' | tr -d '\r')
+          version="${TAG// /}"
+          version="${version#[vV]}"
+          if [[ -z "$version" ]]; then
+            version="$current"
+            # The current version is already public: take the next patch version
+            if [[ "$(is_draft "v$current")" == "false" ]]; then
+              version="${current%.*}.$((${current##*.} + 1))"
+            fi
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid release tag '$TAG', expected vX.Y.Z"
+            exit 1
+          fi
 
-          if (-not $tag.StartsWith("v")) {
-            $tag = "v$tag"
-          }
-
-          if ($publishRelease) {
-            if ($tag -notmatch '^v(\d+)\.(\d+)\.(\d+)$') {
-              Write-Error "Invalid release tag '$tag'. Expected format vX.Y.Z"
+          if [[ "$PUBLISH" == "true" ]]; then
+            if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+              echo "::error::Releases are built from main. Use publish_release = false for other branches."
               exit 1
-            }
-
-            $targetVersion = $tag.Substring(1)
-            $currentVersion = (Get-Content "LeagueBuilds_tauri_client/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
-
-            function Compare-Semver([string]$a, [string]$b) {
-              $pa = $a.Split('.') | ForEach-Object { [int]$_ }
-              $pb = $b.Split('.') | ForEach-Object { [int]$_ }
-              for ($i = 0; $i -lt 3; $i++) {
-                if ($pa[$i] -gt $pb[$i]) { return 1 }
-                if ($pa[$i] -lt $pb[$i]) { return -1 }
-              }
-              return 0
-            }
-
-            if ((Compare-Semver $targetVersion $currentVersion) -lt 0) {
-              Write-Error "Release tag version $targetVersion must be at least the current version $currentVersion"
+            fi
+            if [[ "$(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -n 1)" != "$version" ]]; then
+              echo "::error::$version is older than the current version $current"
               exit 1
-            }
+            fi
+            if [[ "$(is_draft "v$version")" == "false" ]]; then
+              echo "::error::v$version is already published. Use a new version, so the signed file is not replaced."
+              exit 1
+            fi
+          fi
 
-            $tauriConfigPath = "LeagueBuilds_tauri_client/src-tauri/tauri.conf.json"
-            $tauriConfig = Get-Content $tauriConfigPath -Raw | ConvertFrom-Json
-            $tauriConfig.version = $targetVersion
-            $tauriConfig | ConvertTo-Json -Depth 100 | Set-Content $tauriConfigPath
-
-            $packagePath = "LeagueBuilds_tauri_client/package.json"
-            $packageJson = Get-Content $packagePath -Raw | ConvertFrom-Json
-            $packageJson.version = $targetVersion
-            $packageJson | ConvertTo-Json -Depth 100 | Set-Content $packagePath
-
-            $serverVersionPath = "LeagueBuilds_server/src/version.py"
-            $serverVersionContent = Get-Content $serverVersionPath -Raw
-            $serverVersionContent = [regex]::Replace($serverVersionContent, 'version\s*=\s*"V[^"]+"', ('version = "V' + $targetVersion + '"'))
-            Set-Content $serverVersionPath $serverVersionContent
-
-            if ($targetVersion -ne $currentVersion) {
-              Write-Host "Bumped versions to $targetVersion for release build."
-            } else {
-              Write-Host "Release tag matches current version $currentVersion; leaving version files unchanged."
-            }
-          } else {
-            if ($tag -notmatch '^v(\d+)\.(\d+)\.(\d+)$') {
-              Write-Host "Build-only run: skipping release tag validation for '$tag'."
-              $targetVersion = ((Get-Content "LeagueBuilds_tauri_client/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version)
-            } else {
-              $targetVersion = $tag.Substring(1)
-            }
-          }
-
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          "version=$targetVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          "release_name=Tauri Client $tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          python .github/scripts/set_version.py client "$version"
+          {
+            echo "tag=v$version"
+            echo "version=$version"
+            echo "release_name=Tauri Client v$version"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -158,9 +132,29 @@ jobs:
           name: tauri-client-exe
           path: release-asset
 
+      # The tag of the release points to this commit, so it contains the version that was built.
+      # Only client files change here: the server version follows when the release is published.
+      - name: Save the version on main
+        id: version_commit
+        shell: bash
+        env:
+          VERSION: ${{ needs.build.outputs.release_version }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/set_version.py client "$VERSION"
+          if ! git diff --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -qam "Client version $VERSION"
+            git push origin HEAD:main || { echo "::error::main was changed during the build. Run the workflow again."; exit 1; }
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Create or update GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DETAILS: ${{ inputs.release_details }}
+          TARGET: ${{ steps.version_commit.outputs.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -171,16 +165,15 @@ jobs:
             exit 1
           fi
 
-          details='${{ github.event.inputs.release_details || '' }}'
+          details="$DETAILS"
           release_tag='${{ needs.build.outputs.release_tag }}'
           release_name='${{ needs.build.outputs.release_name }}'
           release_version='${{ needs.build.outputs.release_version }}'
           repo='${{ github.repository }}'
-          ref_name='${{ github.ref_name }}'
 
           major_changes=$(gh api "repos/$repo/releases/generate-notes" \
             -f tag_name="$release_tag" \
-            -f target_commitish="$ref_name" \
+            -f target_commitish="$TARGET" \
             --jq '.body')
 
           if [[ -n "$details" ]]; then
@@ -226,14 +219,14 @@ jobs:
             gh release edit "$release_tag" \
               --title "$release_name" \
               --notes-file "$body_file" \
-              --target "$GITHUB_SHA"
+              --target "$TARGET"
             gh release upload "$release_tag" "$asset" --clobber
           else
             gh release create "$release_tag" "$asset" \
               --draft \
               --title "$release_name" \
               --notes-file "$body_file" \
-              --target "$GITHUB_SHA"
+              --target "$TARGET"
           fi
 
           {
@@ -241,5 +234,5 @@ jobs:
             echo
             echo "1. Download LeaguBuilds.exe from the draft and sign it with a timestamp."
             echo "2. Replace the file in the draft with the signed one."
-            echo "3. Publish the release."
+            echo "3. Publish the release. The server version is then raised, and users are told to update."
           } >> "$GITHUB_STEP_SUMMARY"
