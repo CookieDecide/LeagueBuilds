@@ -39,6 +39,16 @@ def wait_for_rate_limit(err):
     time.sleep(seconds + 1)
 
 
+def api_key_works():
+    """Riot answers 403 for a blocked match, but also for everything if the key is invalid."""
+    try:
+        LolWatcher(api_key.api_key, timeout=30).lol_status_v4.platform_data("euw1")
+        return True
+    except Exception as e:
+        logger.error(f"API key check failed: {e}")
+        return False
+
+
 def clean_builds():
     logger.info("Clean Builds")
     logger.info("Patch: " + get_patch())
@@ -191,7 +201,8 @@ def update_matches():
             continue
 
         for match in matches:
-            if not BUILDS.get_or_none(BUILDS.matchId == match) or not ARAM.get_or_none(ARAM.matchId == match):
+            # A finished match is in only one of the two tables
+            if not BUILDS.get_or_none(BUILDS.matchId == match) and not ARAM.get_or_none(ARAM.matchId == match):
                 matches_list.append(
                     {
                         "matchId": match,
@@ -234,13 +245,14 @@ def update_builds():
             break
 
     matches_delete = []
+    matches_forbidden = []
     builds_create = []
     aram_create = []
 
     workers = []
     for i in range(num_threads):
         worker = threading.Thread(
-            target=build_worker, args=[q, matches_delete, builds_create, aram_create]
+            target=build_worker, args=[q, matches_delete, matches_forbidden, builds_create, aram_create]
         )
         worker.daemon = True
         worker.start()
@@ -260,6 +272,15 @@ def update_builds():
     if not q.empty():
         logger.error(f"Workers ended with {q.qsize()} matches left")
 
+    if matches_forbidden:
+        if api_key_works():
+            # Only these matches are blocked, trying again would not help
+            matches_delete.extend(matches_forbidden)
+        else:
+            logger.error(f"API key was not confirmed, keeping {len(matches_forbidden)} matches")
+            # Another round right now would fail the same way
+            repeat = False
+
     MATCHES.delete().where(MATCHES.matchId << matches_delete).execute()
 
     logger.info("Matches deleted")
@@ -273,7 +294,7 @@ def update_builds():
     return repeat
 
 
-def build_worker(q, matches_delete, builds_create, aram_create):
+def build_worker(q, matches_delete, matches_forbidden, builds_create, aram_create):
     lol_watcher = LolWatcher(api_key.api_key, timeout=30)
     while True:
         try:
@@ -283,7 +304,7 @@ def build_worker(q, matches_delete, builds_create, aram_create):
 
         try:
             process_match(
-                lol_watcher, match_id, matches_delete, builds_create, aram_create
+                lol_watcher, match_id, matches_delete, matches_forbidden, builds_create, aram_create
             )
         except (KeyError, IndexError, TypeError):
             # Match data is incomplete, trying again would not help
@@ -294,7 +315,9 @@ def build_worker(q, matches_delete, builds_create, aram_create):
             logger.exception(f"Unexpected error processing match {match_id}")
 
 
-def process_match(lol_watcher, match_id, matches_delete, builds_create, aram_create):
+def process_match(
+    lol_watcher, match_id, matches_delete, matches_forbidden, builds_create, aram_create
+):
     my_region = "europe"
     retries = 5
     success = False
@@ -314,7 +337,7 @@ def process_match(lol_watcher, match_id, matches_delete, builds_create, aram_cre
                 break
             elif err.response.status_code == 403:
                 logger.error("Forbidden.")
-                matches_delete.append(match_id)
+                matches_forbidden.append(match_id)
                 break
             else:
                 logger.debug(err)
@@ -357,7 +380,7 @@ def process_match(lol_watcher, match_id, matches_delete, builds_create, aram_cre
                 break
             elif err.response.status_code == 403:
                 logger.error("Forbidden.")
-                matches_delete.append(match_id)
+                matches_forbidden.append(match_id)
                 break
             else:
                 logger.debug(err)

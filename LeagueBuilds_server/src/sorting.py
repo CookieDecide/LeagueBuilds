@@ -231,11 +231,12 @@ def get_aram(champion):
 def info(champion, position, valid_items, valid_start_items, valid_boots, valid_support_items):
     if position == "aram":
         builds = get_aram(champion)
+        n_entries = ARAM.select().count()
     else:
         builds = get_builds(champion, position)
+        n_entries = BUILDS.select().count()
 
     champ_n_picked = len(builds)
-    n_entries = BUILDS.select().count()
     champ_pickrate = champ_n_picked / n_entries * 10
 
     runes = []

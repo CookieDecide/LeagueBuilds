@@ -70,6 +70,12 @@ def handle_ratelimit(_error):
     }, 429
 
 
+BUILD_NOT_FOUND = {
+    "error": "build_not_found",
+    "message": "There is no build for this champion.",
+}
+
+
 def start_server():
     host = "127.0.0.1"
     port = 12345
@@ -155,6 +161,9 @@ class Builds(Resource):
                 FINALBUILDS.championId == champion, FINALBUILDS.position == ""
             )
 
+        if not build:
+            return BUILD_NOT_FOUND, 404
+
         buffer = {}
         buffer["championId"] = build.championId
         rune = ast.literal_eval(build.runes)
@@ -223,6 +232,9 @@ class Builds_V1(Resource):
                 FINALBUILDS.championId == champion, FINALBUILDS.position == ""
             )
 
+        if not build:
+            return BUILD_NOT_FOUND, 404
+
         buffer = {}
         buffer["championId"] = build.championId
         buffer["runes"] = build.runes
@@ -256,7 +268,7 @@ class Version(Resource):
         ip = str(request.remote_addr)
         port = str(12345)
 
-        logger.info(f"{ip}\t{port}\tVERSION_CHECK")
+        logger.info(f"{redact_ip(ip)}\t{port}\tVERSION_CHECK")
         
         return version.version
 
