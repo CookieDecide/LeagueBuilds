@@ -10,7 +10,6 @@ import {
   useRef,
   useState
 } from "react";
-import { getVersion as getTauriClientVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import {
   fetchBuild,
@@ -26,10 +25,10 @@ import {
 } from "./api";
 import { defaultSettings, loadSettings, saveSettings } from "./config";
 import type { RichBuild } from "./types";
+import { version as CLIENT_VERSION } from "../package.json";
 
 const positions = ["", "top", "jungle", "middle", "bottom", "utility"];
 const LATEST_RELEASE_URL = "https://github.com/CookieDecide/LeagueBuilds/releases/latest";
-const FALLBACK_CLIENT_VERSION = "1.0.1";
 const INCOGNITO_TOGGLE_KEY = "F10";
 
 function parseVersionParts(version: string): [number, number, number] | null {
@@ -396,7 +395,6 @@ export default function App() {
   const [position, setPosition] = useState("");
   const [build, setBuild] = useState<RichBuild | null>(null);
   const [dataDragonVersion, setDataDragonVersion] = useState("16.7.1");
-  const [clientVersion, setClientVersion] = useState<string>(FALLBACK_CLIENT_VERSION);
   const [version, setVersion] = useState<string>("-");
   const [updateNotice, setUpdateNotice] = useState<string>("");
   const [loadingBuild, setLoadingBuild] = useState(false);
@@ -411,7 +409,6 @@ export default function App() {
   const [error, setError] = useState<string>("");
   const lastBridgeImportIdRef = useRef<number | null>(null);
   const hasAutoFilledSummonerRef = useRef(false);
-  const hasOpenedReleasePageRef = useRef(false);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -441,44 +438,13 @@ export default function App() {
     hasAutoFilledSummonerRef.current = false;
   }, [incognitoOverride]);
 
-  const checkClientOutdated = useCallback((serverVersionRaw: string) => {
-    if (!clientVersion || clientVersion === "-" || !serverVersionRaw || serverVersionRaw === "-") {
+  const checkClientOutdated = useCallback((serverVersion: string) => {
+    if (compareSemver(CLIENT_VERSION, serverVersion) >= 0) {
+      setUpdateNotice("");
       return;
     }
 
-    if (compareSemver(clientVersion, serverVersionRaw) < 0) {
-      setUpdateNotice(`Client ${clientVersion} is older than server ${serverVersionRaw}. Opening latest release page.`);
-
-      if (!hasOpenedReleasePageRef.current) {
-        hasOpenedReleasePageRef.current = true;
-        window.open(LATEST_RELEASE_URL, "_blank", "noopener,noreferrer");
-      }
-    } else {
-      setUpdateNotice("");
-    }
-  }, [clientVersion]);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const loadClientVersion = async () => {
-      try {
-        const currentVersion = await getTauriClientVersion();
-        if (!cancelled) {
-          setClientVersion(currentVersion?.trim() || FALLBACK_CLIENT_VERSION);
-        }
-      } catch {
-        if (!cancelled) {
-          setClientVersion(FALLBACK_CLIENT_VERSION);
-        }
-      }
-    };
-
-    void loadClientVersion();
-
-    return () => {
-      cancelled = true;
-    };
+    setUpdateNotice(`Version ${serverVersion.replace(/^v/i, "")} is available, you have ${CLIENT_VERSION}.`);
   }, []);
 
   useEffect(() => {
@@ -1248,7 +1214,7 @@ export default function App() {
           <aside className="status-card">
             <h2>Server Status</h2>
             <p>
-              Current version: <strong>{version}</strong> (Client {clientVersion})
+              Current version: <strong>{version}</strong> (Client {CLIENT_VERSION})
             </p>
             <p>Backend endpoint: {serverIp || defaultSettings.serverIp}</p>
           </aside>

@@ -1,7 +1,5 @@
 # LeagueBuilds Tauri Client
 
-Current version: `1.0.0`
-
 LeagueBuilds Tauri Client is the primary desktop app for LeagueBuilds. It uses:
 
 - Tauri (Rust shell for native desktop packaging)
@@ -54,6 +52,14 @@ npm run tauri dev
 ```bash
 npm run tauri build
 ```
+
+## Publishing a release
+
+1. Run the workflow **Build and release Tauri client** on `main`. Without a tag it uses the next
+   patch version. It builds the app, saves the new version on `main` and creates a release draft.
+2. Download `LeaguBuilds.exe` from the draft, sign it with a timestamp and replace the file in the draft.
+3. Publish the draft. The workflow **Announce release** checks the signature and raises the server
+   version. The server installs it within 5 minutes, and older clients then show that a new version is available.
 
 ## Release builds
 
