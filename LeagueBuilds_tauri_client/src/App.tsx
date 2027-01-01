@@ -29,7 +29,6 @@ import { version as CLIENT_VERSION } from "../package.json";
 
 const positions = ["", "top", "jungle", "middle", "bottom", "utility"];
 const LATEST_RELEASE_URL = "https://github.com/CookieDecide/LeagueBuilds/releases/latest";
-const ANNOUNCED_VERSION_KEY = "leaguebuilds.announcedVersion";
 const INCOGNITO_TOGGLE_KEY = "F10";
 
 function parseVersionParts(version: string): [number, number, number] | null {
@@ -40,15 +39,6 @@ function parseVersionParts(version: string): [number, number, number] | null {
   }
 
   return [Number(match[1]), Number(match[2]), Number(match[3])];
-}
-
-async function openLatestRelease() {
-  // window.open does nothing in the app, the system browser has to open the page
-  try {
-    await invoke("open_external_url", { url: LATEST_RELEASE_URL });
-  } catch {
-    window.open(LATEST_RELEASE_URL, "_blank", "noopener,noreferrer");
-  }
 }
 
 function compareSemver(a: string, b: string): number {
@@ -449,12 +439,6 @@ export default function App() {
     }
 
     setUpdateNotice(`Version ${serverVersion.replace(/^v/i, "")} is available, you have ${CLIENT_VERSION}.`);
-
-    // The notice stays, but the page opens by itself only once for each version
-    if (localStorage.getItem(ANNOUNCED_VERSION_KEY) !== serverVersion) {
-      localStorage.setItem(ANNOUNCED_VERSION_KEY, serverVersion);
-      void openLatestRelease();
-    }
   }, []);
 
   useEffect(() => {
@@ -851,7 +835,12 @@ export default function App() {
 
   const onOpenLatestRelease = async (event: React.MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault();
-    await openLatestRelease();
+
+    try {
+      await invoke("open_external_url", { url: LATEST_RELEASE_URL });
+    } catch {
+      window.open(LATEST_RELEASE_URL, "_blank", "noopener,noreferrer");
+    }
   };
 
   const onFetchBuild = async (event: FormEvent) => {
