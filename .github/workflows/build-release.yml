@@ -201,6 +201,13 @@ jobs:
             printf -- '- Run the executable on Windows after League of Legends and the Riot Client are installed.\n'
             printf -- '- Open the client, let it detect the selected champion, and use the import flow to apply the recommended setup.\n'
             printf -- '- If the client shows a version mismatch, download the newest release from this page.\n\n'
+            printf '## If Windows shows a warning\n\n'
+            printf 'Windows may show a blue window saying that it protected your PC. This happens because the release is still new and few people have downloaded it.\n\n'
+            printf 'Before you start the app, check that the file is the signed original:\n\n'
+            printf '1. Download LeaguBuilds.exe only from the releases of this repository.\n'
+            printf '2. Right-click the file and open Properties, then the tab Digital Signatures.\n'
+            printf '3. Select the signature and click Details. Windows must say that the digital signature is OK, and the certificate must be issued by Certum.\n'
+            printf '\nIf all of this is right, you can click More info and Run anyway in the blue window. If the tab is missing or something differs, do not start the file and open an issue.\n\n'
             printf '## Current Release\n\n'
             printf -- '- Tag: %s\n' "$release_tag"
             printf -- '- Version: %s\n\n' "$release_version"
