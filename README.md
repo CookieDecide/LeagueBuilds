@@ -17,6 +17,18 @@ Release downloads:
 
 You do not need to run the server or provide your own Riot API key for this normal user flow.
 
+### If Windows shows a warning
+
+Windows may show a blue window saying that it protected your PC. This happens because the release is still new and few people have downloaded it.
+
+Before you start the app, check that the file is the signed original:
+
+1. Download LeaguBuilds.exe only from the releases of this repository.
+2. Right-click the file and open Properties, then the tab Digital Signatures.
+3. Select the signature and click Details. Windows must say that the digital signature is OK, and the certificate must be issued by Certum.
+
+If all of this is right, you can click More info and Run anyway in the blue window. If the tab is missing or something differs, do not start the file and open an issue.
+
 ## Advanced use only
 
 The following sections are only relevant if you want to:
